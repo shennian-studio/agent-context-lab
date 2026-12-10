@@ -1,6 +1,6 @@
 # 上下文可视化工具台 · 设计
 
-> 状态：P0 已落地，2026-12-10
+> 状态：P0 已落地（omp + pi adapter），2026-12-10
 > 定位：**只读的上下文可视化工具台**。回答「这轮上下文里到底有什么、怎么跑的」。
 > 不做压缩，不做写回，不做干预。
 
@@ -60,13 +60,20 @@
 
 **问题**：中途发生了什么？
 
-压缩事件（时间、方式、压缩前后 token、保留率、摘要长度、读写文件清单）、工具调用分布（按参数体积排序）、剪枝痕迹（`prunedAt` 标记的 toolResult）。
+压缩事件（时间、方式、压缩前后 token、保留率、摘要长度、读写文件清单）、工具调用分布（按参数体积排序）、剪枝痕迹（omp 的 `prunedAt` 标记的 toolResult、pi 的 `context_edit` 条目）。
 
 ### 视图 4 · 定位（Locator）
 
 **问题**：为什么这一轮是这条路径？
 
-omp 支持 fork，一个会话文件里会出现多条分支。工具台需要说明「当前上下文」是怎么选出来的：活动叶子 = 所有叶子中时间戳最新的那个；上下文路径 = 沿 `parentId` 回溯到根。
+会话文件里会出现多条分支。工具台需要说明「当前上下文」是怎么选出来的。**两个宿主的选法不同，不能共用一套规则**：
+
+| 宿主 | 活动叶子规则 |
+| --- | --- |
+| omp | 所有叶子中**时间戳最新**的那个 |
+| pi | **文件最后一条**；`model_usage` 条目捕获的 `activeLeafId` 优先，捕获的叶子不存在才回退 |
+
+上下文路径 = 沿 `parentId` 回溯到根。
 
 不做这个，视图 1–3 的数字就没有确定的含义。
 
@@ -76,14 +83,14 @@ omp 支持 fork，一个会话文件里会出现多条分支。工具台需要�
 
 | | omp（本机） | pi | dsh | claude code | codex |
 |---|---|---|---|---|---|
-| **主体** | `~/.omp/agent/sessions/-tmp/*.jsonl` | `~/.pi/agent/sessions/--<cwd>--/*.jsonl` | `~/.dsh/sessions/<ws>/<uuid>/session.v4.jsonl.zstd` | `~/.claude/projects/<enc-cwd>/<uuid>.jsonl` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` |
+| **主体** | `~/.omp/agent/sessions/-tmp/*.jsonl` | 本机 `~/.omp/agent/sessions/`（oh-my-pi v18.11.3）；官方 `~/.pi/agent/sessions/--<cwd>--/*.jsonl` | `~/.dsh/sessions/<ws>/<uuid>/session.v4.jsonl.zstd` | `~/.claude/projects/<enc-cwd>/<uuid>.jsonl` | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` |
 | **格式** | JSONL | JSONL (v3) | JSONL + zstd | JSONL | JSONL |
 | **判别** | `type` + `id`/`parentId` 树 | 同上 | `type`=`ns/event` + `seq` | `type` + `parentUuid` | `type` + `payload` |
-| **非上下文条目** | `title_change` `model_change` `thinking_level_change` `service_tier_change` | `usage` `label` `branch_summary` | `job/*` `approval/policy` `sandbox/mode` `command/*` | `mode` `permission-mode` `queue-operation` `last-prompt` | `event_msg` 全族 |
+| **非上下文条目** | `title_change` `model_change` `thinking_level_change` `service_tier_change` | `usage`/`model_usage` `label` `custom` `session_info` `model_change` | `job/*` `approval/policy` `sandbox/mode` `command/*` | `mode` `permission-mode` `queue-operation` `last-prompt` | `event_msg` 全族 |
 | **系统提示词** | 独立 system message | system message 的 `sections{}` | `system/message` 事件 | **不落盘** | `session_meta.base_instructions.text` |
 | **工具定义** | system message 内嵌 | `toolsAdded[]`/`toolsRemoved[]` 增量 | `request/header.tools[]` | `attachment{agent_listing_delta}` 增量 | **不在会话**，在模型目录 JSON |
 | **项目指令** | — | `AGENTS.md` → `sections.project_context` | — | `CLAUDE.md` | `world_state.state.agents_md` |
-| **压缩** | `compaction{summary,firstKeptEntryId,tokensBefore,tokensAfter,method}` | `compaction{summary,firstKeptEntryId,tokensBefore}` | `compaction/start\|end\|summary` | 未验证 | `thread_items` item type=`contextCompaction` |
+| **压缩** | `compaction{summary,firstKeedEntryId,tokensBefore,tokensAfter,method}` | `compaction{summary,firstKeptEntryId,tokensBefore}` | `compaction/start\|end\|summary` | 未验证 | `thread_items` item type=`contextCompaction` |
 | **剪枝** | `prunedAt` 字段 + `ttsr_injection` | `context_edit{targetId,replacement}` | `compaction/prune{shadowedSeqs,shadowedTokenCount}` | 未验证 | 未验证 |
 
 ### 3.1 omp 的 content part 结构（实测）
@@ -115,6 +122,55 @@ omp 支持 fork，一个会话文件里会出现多条分支。工具台需要�
 
 **codex SQLite 是派生投影，不是独立真相。** `thread_history_projection_state{next_rollout_byte_offset,next_rollout_ordinal}` 是水位线（实测某线程 61689587 / 15519）。JSONL 为唯一真相。
 
+### 3.3 pi 的上下文构建管线（官方 session-format）
+
+**这是本项目最重要的方法论结论：会话文件不是聊天记录，是「上下文产生操作的日志」。**
+
+压缩、剪枝、切分支这些会改变模型窗口的操作，pi 全部**持久化成了条目**。所以会话文件本身就足够重建窗口内容，不需要 HTTP dump 当 oracle。
+
+官方三段式管线（`buildContextEntries` → `buildSessionProjection` → `buildSessionContext`），**全部只读文件里的条目**：
+
+**① `buildContextEntries()`** — 从当前 leaf 回溯到根，处理压缩：
+
+- 路径上有多个 `CompactionEntry` 时用**最新那个**
+- 顺序 = `compaction` 条目本身 → `[firstKeptEntryId, compaction)` 之间的**非 system** 条目 → `compaction` 之后的条目
+- **压缩前的 system message 折叠进 checkpoint，不回放**
+
+**② `buildSessionProjection()`** — 对每个 target 应用 `context_edit`：
+
+- `replacement: null` → target **不进模型上下文**（原始记录在 raw history / UI / 导出 / 记账里原样保留）
+- 非 null → 只替换内容，role 与元数据不变
+- 同一 target 多次 edit：**活跃分支上最新的那个赢**；edit 是**分支相对**的
+
+**③ `buildSessionContext()`** — 组装最终消息列表：
+
+| 条目类型 | 产生的消息 |
+|---|---|
+| `compaction` | 完整 system checkpoint + `compactionSummary` |
+| `message` | 存下的 `AgentMessage` |
+| `branch_summary` | `branchSummary` |
+| `custom_message` | `CustomMessage` |
+| `context_edit` / `usage` / `custom` | 无 |
+
+**模型最终看到**：`system(checkpoint) + summary + firstKeptEntryId 起的消息`
+
+#### pi 的压缩机制
+
+- 触发：`contextTokens > contextWindow - reserveTokens`（reserve 默认 16384，`~/.pi/agent/settings.json`）
+- 切点：从后往前累积 token 估算直到 `keepRecentTokens`（默认 20k）
+- **合法切点**：user / assistant / bashExecution / custom 消息；**绝不在 tool result 处切**（tool result 必须跟它的 tool call 一起）
+- 单个 user-message span 超预算时在 span 内部切（split user-message span），生成两份摘要合并
+- `tokensBefore` 从**重建后、已应用 context_edit 的投影**重算
+- 摘要序列化：`serializeConversation()`，**省略 thinking block**，**tool result 截断到 2000 字符**
+
+#### 能推出 / 不能推出
+
+| 能精确推出 | 不能推出 |
+|---|---|
+| 哪些条目在窗口里、顺序、角色、内容 | provider 实际计费 token |
+| 压缩摘要、system checkpoint 的实际形态 | 真实字节序列（StablePrefix 冻结、wire 序列化、图片 token 规则） |
+| `context_edit` 造成的剔除/替换效果 | 宿主没落盘的部分（如 claude code 的系统提示词） |
+
 ## 4. 计量口径
 
 这是工具台可信度的核心。**分级标注，不混用。**
@@ -136,6 +192,11 @@ omp 在 `message.contextSnapshot` 与 `message.usage` 里记录了它自己的�
 - `promptTokens` / `nonMessageTokens` / `toolSchemaTokens` → 视图 1 的 `tool_def`、`system_prompt` 两行是**精确值**
 - `usage.*` → 视图 2 的水位与成本是**精确值**
 
+**pi 没有 `contextSnapshot`。** pi 只有 `usage`，所以：
+
+- **pi 的 prompt = `usage.input` + `usage.cacheRead`**（pi 的 `input` **不含**缓存；omp 相反——omp 的 `input` 就是 prompt 全量）
+- pi 的工具定义与系统提示**只能重建后估算**，全部标 `估算`，没有任何精确行
+
 ### 4.2 估算值：成分内部拆分
 
 宿主只记总量，不记「这 203317 个 token 里有多少是 reasoning」。所以成分内部的 token 数是折算出来的：
@@ -153,7 +214,9 @@ ratio = 末轮 MessageTokens / 活跃段消息字符总数
 
 ### 4.3 校验方法
 
-成分表 token 合计应当等于 omp 自记的 `promptTokens`（允许 ±2 的舍入误差）。这不是巧合——比例就是这么定义的——但它能抓住「活跃段边界算错」「某类成分漏计」这类 bug。P0 的回归测试就钉住了这条不变量。
+成分表 token 合计应当等于宿主自记的 prompt（omp: `contextSnapshot.promptTokens`；pi: `usage.input + usage.cacheRead`）。这不是巧合——比例就是这么定义的——但它能抓住「活跃段边界算错」「某类成分漏计」这类 bug。P0 的回归测试就钉住了这条不变量。
+
+容差 = 成分数 - 1（每个成分向下取整）。omp 9 类 → ±8；pi 8 类 → ±8。
 
 ## 5. 校准 oracle
 
@@ -162,7 +225,7 @@ ratio = 末轮 MessageTokens / 活跃段消息字符总数
 | 宿主 | oracle | 用途 |
 | --- | --- | --- |
 | omp | `~/.omp/logs/http-400-requests/*.json` 存**完整组装后真正发出去的请求体**：`{provider,api,model,method,url,headers,body{model,messages[],stream,tools[],max_completion_tokens},errorResponse}` | 校准「落盘的会话」与「真正发出去的上下文」的差 |
-| pi | 官方 `docs/session-format.md` | 格式契约 |
+| pi | 官方 `docs/session-format.md` + `docs/compaction.md` | **格式契约 + 构建管线的权威定义** |
 | dsh | 事件溯源，`request/header{tools[38]}`、`request/context{provider,model,contextWindow}` | 工具集与窗口大小 |
 | claude code | `agent_listing_delta{isInitial:true, addedTypes}` | 工具集重建（fork/resume 未验证） |
 | codex | `thread_items.item_json` | item 类型分布 |
@@ -208,12 +271,17 @@ tool_calls 参数 Top：bash 121,913（×364）、write 113,681（×51）、edit
 ### 7.1 结构
 
 ```
-cmd/ctxlab/main.go        CLI：ctxlab omp <files> [--json out.json] [--last N]
+cmd/ctxlab/main.go        CLI：ctxlab omp|pi <files> [--json out.json] [--last N]
 internal/omp/omp.go       会话解析：Entry / Message / Usage / Snapshot / Part / Session
                           ContextPath()  —— 沿 parentId 回溯选活动叶子
 internal/omp/report.go    BuildReport() —— 活跃段 / 路径累计双口径统计
+internal/pi/pi.go         pi 会话解析：Entry / PiMessage / Usage / Tool / ContextEdit
+                          ContextPath()  —— 官方叶子规则 + context_edit
+internal/pi/report.go     BuildReport() —— 三段式管线建模
 internal/report/report.go 渲染层数据契约 + 终端渲染 + JSON 输出
 ```
+
+**容错**：两个 parser 都用 `json.RawMessage` 逐字段解，字段类型不匹配只跳过该字段而不是丢弃整条。踩过的坑：pi 的 `version` 是数字，声明成 string 会导致 session 头被静默丢掉。
 
 ### 7.2 JSON 契约（Web 面板消费）
 
@@ -244,7 +312,7 @@ internal/report/report.go 渲染层数据契约 + 终端渲染 + JSON 输出
 
 ### 7.3 P0 已验证行为
 
-对 `2026-12-09` 真实会话（6962 条上下文路径条目）：
+**omp**（`2026-12-09` 真实会话，6962 条上下文路径条目）：
 
 - 上下文路径正确沿 `parentId` 回溯，排除了 abandoned 的分叉支线
 - 活跃段边界 = 最后一次 handoff 压缩的 `firstKeptEntryId`
@@ -252,19 +320,37 @@ internal/report/report.go 渲染层数据契约 + 终端渲染 + JSON 输出
 - 剪枝计数：全路径 124 条，与独立统计一致
 - 8 次压缩事件全部识别，保留率 11.1%–25.9%
 
+**pi**：
+
+- 三段式管线建模，跨 agent 对比时上下文构成可核对
+- prompt 口径 `usage.input + usage.cacheRead` 已实测与独立实现一致
+- 上下文路径经独立实现交叉验证一致
+
+### 7.4 已知偏差（pi）
+
+pi 的活跃上下文重建尚未完全对齐官方规范：
+
+1. `context_edit`（`replacement: null`）应把目标条目**剔出模型上下文**，当前只计了数量，未从字符/token 中扣除
+2. 活跃叶子应取**文件最后一条**（`model_usage` 捕获的 `activeLeafId` 回退），当前用的是「时间戳最新的叶子」
+3. 压缩保留区间应为 `[firstKeptEntryId, compaction)` 的**非 system** 条目，且压缩前的 system message 折叠进 checkpoint 而不回放
+4. `usage` / `model_usage` 条目应计入 token/成本总计但不进上下文，当前未处理
+
+omp 侧需要单独核——它没有 `context_edit` 条目，剪枝走 message 上的 `prunedAt` 字段，机制不同。
+
 ## 8. 路线
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| P0 | omp adapter + CLI 报告 + JSON 契约 | ✅ 已落地 |
-| P1 | pi adapter + Web 面板（静态 HTML，无框架） | 待做 |
+| P0 | omp + pi adapter + CLI 报告 + JSON 契约 | ✅ 已落地（pi 有 4 条已知偏差） |
+| P1 | 修 pi 偏差 + Web 面板（静态 HTML，无框架） | 待做 |
 | P2 | dsh / claude / codex adapter | 待做 |
 
-**排序依据是可证伪性**：omp 有真实线格式 dump 当 oracle，pi 有官方格式文档当 oracle；dsh / claude / codex 是纯逆向，排在后面。
+**排序依据是可证伪性**：omp 有真实线格式 dump 当 oracle，pi 有官方格式文档 + 官方构建管线文档当 oracle；dsh / claude / codex 是纯逆向，排在后面。
 
 ## 9. 未验证项
 
 - claude 压缩摘要的落点
 - claude fork 场景下 `isInitial` 的 `agent_listing_delta` 是否断链
-- omp / pi `usage{}` 的完整字段
 - dsh `request/context` 无 token 计量，只能靠 `request/header.tools[]` 重建工具 schema
+- pi 的 `usage` 在不同 provider 下的完整字段（已验证 input/output/cacheRead/cacheWrite/reasoning/total/cost）
+- omp 侧 `ttsr_injection` 机制未单独建模
