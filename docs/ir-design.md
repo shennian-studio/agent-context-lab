@@ -43,7 +43,27 @@
 | `logs_2.sqlite` | `logs` | 25679 |
 | `queue_1.sqlite` | `queued_items` | 0 |
 
-上下文主体在 JSONL，但线程/轮次/条目投影在 SQLite——**两套真相**，adapter 必须声明来源。
+上下文主体在 JSONL。SQLite 是**从 JSONL 增量投影出的索引**，不是独立真相——
+`thread_history_projection_state{next_rollout_byte_offset, next_rollout_ordinal}` 是水位线
+（实测某线程已投影到字节偏移 61689587 / ordinal 15519）。
+
+**JSONL 是唯一真相，SQLite 可滞后。** adapter 以 JSONL 为准，SQLite 仅用于索引查询。
+
+`thread_items.item_json` 的实测 type 分布（抽 2000 行）：
+
+| type | 计数 | 含义 |
+|---|---:|---|
+| `reasoning` | 751 | 推理内容 |
+| `agentMessage` | 621 | 模型输出 |
+| `commandExecution` | 518 | 命令执行 |
+| `fileChange` | 38 | 文件改动 |
+| `userMessage` | 27 | 用户输入 |
+| `webSearch` | 15 | 联网搜索 |
+| `mcpToolCall` | 13 | MCP 调用 |
+| `imageView` | 11 | 图片查看 |
+| **`contextCompaction`** | **6** | **上下文压缩事件** |
+
+`thread_turns` 状态分布：`completed` 228 / `interrupted` 30 / `failed` 19 / `inProgress` 7（轮次生命周期，非上下文）。
 
 ### 2.2 omp 的特例：真实线格式上下文
 
@@ -259,7 +279,7 @@ interface ForgetOp {
 | `kind=reasoning` | `message.reasoning` | `content[thinking]` | — | `output_tokens_details.thinking_tokens` | `reasoning_output_tokens` |
 | `kind=tool_call` | `message.tool_calls[]` | `content[toolCall]` | `tool/call` | content 内联 | `function_call` item |
 | `kind=tool_result` | `role:tool` | `role:toolResult` | `tool/result` | `role:user` + `toolUseResult` | `function_call_output` item |
-| `kind=summary` | `compaction` | `compaction` | `compaction/summary` | 未验证 | 未验证 |
+| `kind=summary` | `compaction` | `compaction` | `compaction/summary` | 未验证 | `thread_items` item type=`contextCompaction`（实测 6 条）|
 | 剪枝 | `prunedAt` | `context_edit` | `compaction/prune` | 未验证 | 未验证 |
 | `telemetry` | `title_change` 等 | `usage` `label` 等 | `job/*` `approval/*` 等 | `mode` `queue-operation` 等 | `event_msg` 全族 |
 
@@ -335,8 +355,25 @@ adapter 顺序建议：**omp → pi**（树结构最接近，实现成本最低�
 ## 10. 已知未验证项
 
 - claude code 的压缩摘要落点与结构
-- codex 的压缩摘要落点与结构（实测会话过短未触发）
+- claude 在 fork / resume 场景下，首条 `agent_listing_delta`（`isInitial=true`）
+  可能不在 `parentUuid` 路径上 → 工具集不可重建。
+  实测 4/4 会话首条均带 `isInitial=true` 且 `addedTypes` 完整（5–6 个工具），但 fork 场景未验证。
 - omp / pi `usage{}` 的完整字段（需与 §4.5 对齐核对）
 - dsh 的 `request/context` 仅含 `{provider,model,contextWindow}`，无 token 计量
 
 以上均为 [INFERENCE] 或未验证，不得作为实现依据。
+
+## 11. 可证伪性：各 adapter 的 oracle
+
+重放管道最大的风险不是写不出来，而是**写错了也看不出来**。每家的验证依据不同：
+
+| agent | oracle | 验证方式 |
+|---|---|---|
+| omp | `~/.omp/logs/http-400-requests/*.json`（真实线格式） | 重放结果与 `body.messages` 逐条比对：条目数、角色序列、内容哈希 |
+| pi | 官方 `docs/session-format.md` 写明重放算法 | 按文档实现后逐条对照文档描述的边界（compaction 截断点、context_edit 应用顺序） |
+| dsh | 无 | 只能自检：重放结果与 `request/header.tools[]`、`compaction/prune.shadowedTokenCount` 交叉验证 |
+| claude | 无 | 只能自检：重放结果与 `attachment` delta 累积结果一致 |
+| codex | 无 | 只能自检：重放结果与 `thread_items` 投影一致（SQLite 为派生，滞后时以 JSONL 为准） |
+
+**推论**：P0 只做 omp + pi。omp 有真实线格式，pi 有官方文档当 oracle——
+两者都能证明重放正确。dsh / claude / codex 是纯逆向，成本与风险高一档，排到 P1/P2。
