@@ -55,6 +55,9 @@ type pipe struct {
 	seq       int
 	mock      bool
 	mockText  string
+	mockTool  string
+	mockTurns int
+	toolRound int
 	redact    bool
 	maxResp   int
 	recordHdr bool
@@ -66,13 +69,17 @@ func main() {
 	outDir := flag.String("out", "", "录制输出目录（不填则不落盘）")
 	mock := flag.Bool("mock", false, "用罐头响应回复，不转发")
 	mockText := flag.String("mock-text", "[ctxpipe] 收到", "罐头回复文本")
+	mockTool := flag.String("mock-tool", "", "工具名（多轮叠加：每轮返回一个 tool_call，工具结果自动回传）")
+	mockTurns := flag.Int("mock-turns", 3, "工具调用轮数（第 N 轮后停止，返回文本）")
 	noRedact := flag.Bool("no-redact", false, "不脱敏请求体（危险，仅离线实验用）")
 	flag.Parse()
 
 	p := &pipe{
-		mock:     *mock,
-		mockText: *mockText,
-		redact:   !*noRedact,
+		mock:      *mock,
+		mockText:  *mockText,
+		mockTool:  *mockTool,
+		mockTurns: *mockTurns,
+		redact:    !*noRedact,
 		maxResp:  256 << 10,
 		client:   &http.Client{Timeout: 10 * time.Minute},
 	}
@@ -143,7 +150,12 @@ func (p *pipe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if p.mock {
 		rec.Status = 200
-		p.serveMock(w, rec)
+		if p.mockTool != "" && p.toolRound < p.mockTurns {
+			p.toolRound++
+			p.serveMockTool(w, rec)
+		} else {
+			p.serveMock(w, rec)
+		}
 		p.write(rec)
 		return
 	}
@@ -355,6 +367,33 @@ func anthropicStream(model, text string) []string {
 	out = append(out, ev("message_delta", `{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":0}}`))
 	out = append(out, ev("message_stop", `{"type":"message_stop"}`))
 	return out
+}
+
+// serveMockTool 返回 tool_call 响应，让宿主执行工具后把结果回传，实现多轮叠加。
+func (p *pipe) serveMockTool(w http.ResponseWriter, rec capture) {
+	toolName := p.mockTool
+	toolArgs := fmt.Sprintf(`{"command":"echo round-%d"}`, p.toolRound)
+	toolID := fmt.Sprintf("ctxpipe-tool-%d", p.toolRound)
+
+	var body string
+	switch rec.Protocol {
+	case "anthropic":
+		// Anthropic: content block with tool_use
+		body = fmt.Sprintf(`{"id":"msg_ctxpipe","type":"message","role":"assistant","model":%q,"content":[{"type":"tool_use","id":%q,"name":%q,"input":{"command":%q}}],"stop_reason":"tool_use","stop_sequence":null,"usage":{"input_tokens":0,"output_tokens":0}}`,
+			rec.Model, toolID, toolName, toolArgs)
+	default:
+		body = fmt.Sprintf(`{"id":"ctxpipe-mock","object":"chat.completion","created":%d,"model":%q,"choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`,
+			time.Now().Unix(), rec.Model, toolID, toolName, toolArgs)
+	}
+	if rec.Stream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(200)
+		fmt.Fprint(w, body)
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		w.Write([]byte(body))
+	}
 }
 
 // flushWriter 保证 SSE 逐块吐给客户端，不被缓冲。
