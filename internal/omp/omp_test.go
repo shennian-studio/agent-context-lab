@@ -51,7 +51,7 @@ func TestBuildReport(t *testing.T) {
 	entry(t, f, map[string]any{
 		"id": "a2", "parentId": "a1", "type": "message", "timestamp": "2026-01-01T00:00:01.000Z",
 		"message": map[string]any{
-			"role": "assistant",
+			"role":    "assistant",
 			"content": json.RawMessage(`[{"type":"thinking","thinking":"想一下"},{"type":"text","text":"好的"},{"type":"toolCall","id":"tc1","name":"bash","arguments":{"command":"ls"}}]`),
 			"usage": map[string]any{"input": 200, "output": 20, "cacheRead": 150, "cacheWrite": 0,
 				"totalTokens": 220, "cost": map[string]any{"total": 0.002}},

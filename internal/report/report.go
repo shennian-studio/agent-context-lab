@@ -26,17 +26,18 @@ const (
 	KindInjection    Kind = "injection"
 	KindSystemPrompt Kind = "system_prompt"
 	KindToolDef      Kind = "tool_def"
+	KindImage        Kind = "image"
 )
 
 // Composition 是单类成分的占比。
 type Composition struct {
-	Kind     Kind    `json:"kind"`
-	Count    int     `json:"count"`
-	Chars    int     `json:"chars"`
-	Tokens   int     `json:"tokens"`
-	Share    float64 `json:"share"`
-	Exact    bool    `json:"exact"`
-	Note     string  `json:"note,omitempty"`
+	Kind   Kind    `json:"kind"`
+	Count  int     `json:"count"`
+	Chars  int     `json:"chars"`
+	Tokens int     `json:"tokens"`
+	Share  float64 `json:"share"`
+	Exact  bool    `json:"exact"`
+	Note   string  `json:"note,omitempty"`
 }
 
 // Turn 是一轮 assistant 回复的上下文水位。
@@ -57,23 +58,26 @@ type Turn struct {
 	ToolCalls       int     `json:"toolCalls"`
 	ToolResults     int     `json:"toolResults"`
 	Pruned          int     `json:"prunedResults"`
+	// NonMessageEstimated 为真表示非消息部分（工具定义 + 系统提示）是重建估算，
+	// 而非宿主自记。omp 有 contextSnapshot 所以是精确值，pi 没有所以是估算。
+	NonMessageEstimated bool `json:"nonMessageEstimated,omitempty"`
 }
 
 // Report 是一次会话的完整可视化数据。
 type Report struct {
-	Agent       string        `json:"agent"`
-	SessionID   string        `json:"sessionId,omitempty"`
-	Source      string        `json:"source"`
-	GeneratedAt string        `json:"generatedAt"`
-	Entries     int           `json:"entries"`
-	Turns       []Turn        `json:"turns"`
-	Composition []Composition `json:"composition"`
-	History     []Composition `json:"history"`
-	Live        LiveScope     `json:"live"`
-	Compactions []Compaction  `json:"compactions"`
-	Summary     Summary       `json:"summary"`
-	Tools       []ToolStat    `json:"tools"`
-	ToolsHistory []ToolStat   `json:"toolsHistory"`
+	Agent        string        `json:"agent"`
+	SessionID    string        `json:"sessionId,omitempty"`
+	Source       string        `json:"source"`
+	GeneratedAt  string        `json:"generatedAt"`
+	Entries      int           `json:"entries"`
+	Turns        []Turn        `json:"turns"`
+	Composition  []Composition `json:"composition"`
+	History      []Composition `json:"history"`
+	Live         LiveScope     `json:"live"`
+	Compactions  []Compaction  `json:"compactions"`
+	Summary      Summary       `json:"summary"`
+	Tools        []ToolStat    `json:"tools"`
+	ToolsHistory []ToolStat    `json:"toolsHistory"`
 }
 
 // LiveScope 描述当前活跃上下文的边界。
@@ -100,10 +104,10 @@ type Compaction struct {
 
 // ToolStat 是按工具聚合的调用参数体积。
 type ToolStat struct {
-	Tool        string `json:"tool"`
-	Calls       int    `json:"calls"`
-	ArgChars    int    `json:"argChars"`
-	ArgTokens   int    `json:"argTokens"`
+	Tool        string  `json:"tool"`
+	Calls       int     `json:"calls"`
+	ArgChars    int     `json:"argChars"`
+	ArgTokens   int     `json:"argTokens"`
 	ShareOfArgs float64 `json:"shareOfArgs"`
 }
 

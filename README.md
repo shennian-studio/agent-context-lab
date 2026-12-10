@@ -13,39 +13,36 @@ Agent 上下文超窗时，能动的手段无非压缩、裁剪、遗忘。三�
 没有尺子，所有优化都是猜。本项目提供尺子。
 
 - 只读 adapter 解析不同 agent 宿主的会话存储
-- 还原「真正送进模型的上下文」，而不是「文件里躺着的东西」
+- **按宿主的官方上下文构建管线重放**，还原「真正送进模型的上下文」，而不是「文件里躺着的东西」
 - 四个视图：组成 / 演进 / 事件 / 定位
 - CLI + JSON 输出，供 Web 面板消费
 
 ## 当前状态
 
-P0 已落地：omp adapter + CLI 报告 + JSON 契约。
+P0：omp + pi 两个 adapter + CLI 报告 + JSON 契约。
 
 ```bash
 go build -o ctxlab ./cmd/ctxlab
 
-# 终端报告
-./ctxlab omp /root/.omp/agent/sessions/-tmp/<session>.jsonl --last 20
+# omp
+./ctxlab omp <session.jsonl> --last 20
+# pi
+./ctxlab pi  <session.jsonl> --last 20
 
-# 同时输出 JSON
-./ctxlab omp /root/.omp/agent/sessions/-tmp/<session>.jsonl --json report.json
+# 同时输出 JSON（供 Web 面板消费）
+./ctxlab pi <session.jsonl> --json report.json
 ```
 
-实测输出（2026-12-09 真实会话，活跃上下文）：
+### 已知偏差（pi）
 
-```
-【当前活跃上下文组成】
-  边界：最后一次压缩 2026-12-10T10:23:36.577Z 之后（firstKept=0f7ccb1e，活跃 490 条 / 331747 字符）
+pi 的活跃上下文重建尚未完全对齐官方规范（[session-format](https://docs.pi.dev/latest/session-format) 的三段式管线）：
 
-  成分                   条目         字符     token       占比 口径
-  reasoning           102     140062     43567    39.4% 估算
-  tool_call           162      92966     28917    26.2% 估算
-  tool_result         162      71291     22175    20.1% 估算
-  assistant           160      18922      5885     5.3% 估算
-  tool_def              0          0      4322     3.9% 精确
-  system_prompt         0          0      2986     2.7% 精确
-  summary               1       8506      2645     2.4% 估算
-```
+1. `context_edit`（`replacement: null`）应把目标条目**剔出模型上下文**，当前只计了数量，未从字符/token 中扣除
+2. 活跃叶子应取**文件最后一条**（`model_usage` 条目回退到它捕获的 `activeLeafId`），当前用的是「时间戳最新的叶子」
+3. 压缩保留区间应为 `[firstKeptEntryId, compaction)` 的**非 system** 条目，且压缩前的 system message 折叠进 checkpoint 而不回放
+4. `usage` / `model_usage` 条目应计入 token/成本总计但不进上下文，当前未处理
+
+omp 侧需要单独核——它没有 `context_edit` 条目，剪枝走 message 上的 `prunedAt` 字段，机制不同。
 
 ## 四个视图
 
@@ -54,32 +51,27 @@ go build -o ctxlab ./cmd/ctxlab
 | **组成** | 这轮上下文里，各部分占多少？ |
 | **演进** | 上下文水位是怎么长起来的？ |
 | **事件** | 中途发生了什么？压缩、剪枝、工具调用分布 |
-| **定位** | 为什么这一轮是这条路径？（fork 场景下的分支选择） |
+| **定位** | 为什么这一轮是这条路径？（分支选择） |
 
 ## 计量口径
 
 分级标注，不混用：
 
-- **精确**：宿主自记。omp 的 `contextSnapshot{promptTokens,nonMessageTokens,toolSchemaTokens,compactionEpoch}` 与 `usage{input,output,cacheRead,cacheWrite,totalTokens,reasoningTokens,cost}`。
-- **估算**：成分内部拆分，按活跃段字符数 × 实测比例折算，成分表里标 `估算`。
+- **精确**：宿主自记。omp 有 `contextSnapshot{promptTokens,nonMessageTokens,toolSchemaTokens,compactionEpoch}`，这部分是精确值；pi **没有** `contextSnapshot`，工具定义与系统提示只能重建后估算。
+- **估算**：成分内部拆分，按字符数 × 实测比例折算，成分表里标 `估算`。
 
 活跃上下文与路径累计分开展示——压缩前的消息已不在窗口里，却仍躺在文件里。混为一谈会得出完全误导的结论。
 
 ## 设计
 
-详见 [`docs/ir-design.md`](docs/ir-design.md)。要点：
-
-- 四个视图的完整定义与为什么是这四个
-- 五家 agent（omp / pi / dsh / claude code / codex）上下文本体的实测盘点
-- 校准 oracle：omp 的 `~/.omp/logs/http-400-requests/*.json` 存有真正发出去的请求体
-- 与 `dsh-context` 的功能对照
+详见 [`docs/ir-design.md`](docs/ir-design.md)。
 
 ## 路线
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| P0 | omp adapter + CLI 报告 + JSON 契约 | ✅ |
-| P1 | pi adapter + Web 面板（静态 HTML，无框架） | 待做 |
+| P0 | omp + pi adapter + CLI 报告 + JSON 契约 | 进行中（见已知偏差） |
+| P1 | Web 面板（静态 HTML，无框架） | 待做 |
 | P2 | dsh / claude / codex adapter | 待做 |
 
 ## 边界

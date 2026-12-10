@@ -10,6 +10,7 @@ package omp
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"os"
 	"sort"
 	"strings"
@@ -26,14 +27,14 @@ type Entry struct {
 	CustomTyp string          `json:"customType,omitempty"`
 	Data      json.RawMessage `json:"data,omitempty"`
 
-	Summary         string          `json:"summary,omitempty"`
-	ShortSummary    string          `json:"shortSummary,omitempty"`
-	FirstKeptEntry  string          `json:"firstKeptEntryId,omitempty"`
-	TokensBefore    *int            `json:"tokensBefore,omitempty"`
-	TokensAfter     *int            `json:"tokensAfter,omitempty"`
-	Method          string          `json:"method,omitempty"`
-	Details         json.RawMessage `json:"details,omitempty"`
-	Runtime         json.RawMessage `json:"runtime,omitempty"`
+	Summary        string          `json:"summary,omitempty"`
+	ShortSummary   string          `json:"shortSummary,omitempty"`
+	FirstKeptEntry string          `json:"firstKeptEntryId,omitempty"`
+	TokensBefore   *int            `json:"tokensBefore,omitempty"`
+	TokensAfter    *int            `json:"tokensAfter,omitempty"`
+	Method         string          `json:"method,omitempty"`
+	Details        json.RawMessage `json:"details,omitempty"`
+	Runtime        json.RawMessage `json:"runtime,omitempty"`
 }
 
 // Message 是 type=="message" 条目的载荷。
@@ -96,6 +97,8 @@ type Session struct {
 	Entries []Entry
 	byID    map[string]*Entry
 	order   []string
+	// TypeErrors 是「有字段类型不匹配、但其余字段已解出」的条目数。
+	TypeErrors int
 }
 
 // Parse 读取一个会话 JSONL 文件。
@@ -116,7 +119,16 @@ func Parse(path string) (*Session, error) {
 		}
 		var e Entry
 		if err := json.Unmarshal([]byte(line), &e); err != nil {
-			continue // 跳过坏行，不让单行损坏整份会话
+			// 字段类型不匹配时，json 仍会解出其他字段——只有语法错误才整行作废。
+			// 静默 continue 会把整条会话记录丢掉，所以这里区分处理。
+			var typeErr *json.UnmarshalTypeError
+			if !errors.As(err, &typeErr) {
+				continue
+			}
+			if e.ID == "" {
+				continue
+			}
+			s.TypeErrors++
 		}
 		s.Entries = append(s.Entries, e)
 	}
@@ -274,11 +286,11 @@ type Compaction struct {
 
 // CustomEntry 是 type=="custom" 条目的载荷里我们关心的部分。
 type CustomEntry struct {
-	CustomType string `json:"customType"`
-	ToolCallID string `json:"toolCallId"`
-	ToolName   string `json:"toolName"`
+	CustomType string          `json:"customType"`
+	ToolCallID string          `json:"toolCallId"`
+	ToolName   string          `json:"toolName"`
 	Args       json.RawMessage `json:"args"`
-	Intent     string `json:"intent"`
+	Intent     string          `json:"intent"`
 }
 
 // CustomPayload 解析 custom 条目的 data 字段。
