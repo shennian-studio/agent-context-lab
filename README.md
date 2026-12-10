@@ -1,83 +1,91 @@
 # agent-context-lab
 
-> 多 agent 通用上下文观测 + 遗忘策略实验台。
+> 多 agent 通用上下文可视化工具台（只读）。
 
-不是又一个压缩器。先测量，再决定忘什么。
+看自己的上下文是怎么跑的：里面有什么、各占多少、怎么长起来的、中间发生了什么。
 
 ## 它解决什么
 
-Agent 上下文超窗时，能动的手段无非三种：压缩、裁剪、遗忘。三者都要求先回答同一个问题：
+Agent 上下文超窗时，能动的手段无非压缩、裁剪、遗忘。三者都要求先回答同一个问题：
 
 **这轮上下文里到底有什么？多少 token？哪部分是可再生的？**
 
-没有尺子，所有优化都是猜。
+没有尺子，所有优化都是猜。本项目提供尺子。
 
-本项目提供尺子：
-
-- 只读 adapter 解析不同 agent 宿主的会话与日志
-- 统一 IR 表达，跨宿主可比
-- CLI 报告，回答「裁剪 tool_calls 参数能省多少」这类问题
+- 只读 adapter 解析不同 agent 宿主的会话存储
+- 还原「真正送进模型的上下文」，而不是「文件里躺着的东西」
+- 四个视图：组成 / 演进 / 事件 / 定位
+- CLI + JSON 输出，供 Web 面板消费
 
 ## 当前状态
 
-P0 脚手架，尚未实现。
+P0 已落地：omp adapter + CLI 报告 + JSON 契约。
+
+```bash
+go build -o ctxlab ./cmd/ctxlab
+
+# 终端报告
+./ctxlab omp /root/.omp/agent/sessions/-tmp/<session>.jsonl --last 20
+
+# 同时输出 JSON
+./ctxlab omp /root/.omp/agent/sessions/-tmp/<session>.jsonl --json report.json
+```
+
+实测输出（2026-12-09 真实会话，活跃上下文）：
+
+```
+【当前活跃上下文组成】
+  边界：最后一次压缩 2026-12-10T10:23:36.577Z 之后（firstKept=0f7ccb1e，活跃 490 条 / 331747 字符）
+
+  成分                   条目         字符     token       占比 口径
+  reasoning           102     140062     43567    39.4% 估算
+  tool_call           162      92966     28917    26.2% 估算
+  tool_result         162      71291     22175    20.1% 估算
+  assistant           160      18922      5885     5.3% 估算
+  tool_def              0          0      4322     3.9% 精确
+  system_prompt         0          0      2986     2.7% 精确
+  summary               1       8506      2645     2.4% 估算
+```
+
+## 四个视图
+
+| 视图 | 回答的问题 |
+| --- | --- |
+| **组成** | 这轮上下文里，各部分占多少？ |
+| **演进** | 上下文水位是怎么长起来的？ |
+| **事件** | 中途发生了什么？压缩、剪枝、工具调用分布 |
+| **定位** | 为什么这一轮是这条路径？（fork 场景下的分支选择） |
+
+## 计量口径
+
+分级标注，不混用：
+
+- **精确**：宿主自记。omp 的 `contextSnapshot{promptTokens,nonMessageTokens,toolSchemaTokens,compactionEpoch}` 与 `usage{input,output,cacheRead,cacheWrite,totalTokens,reasoningTokens,cost}`。
+- **估算**：成分内部拆分，按活跃段字符数 × 实测比例折算，成分表里标 `估算`。
+
+活跃上下文与路径累计分开展示——压缩前的消息已不在窗口里，却仍躺在文件里。混为一谈会得出完全误导的结论。
 
 ## 设计
 
-### 统一 IR
+详见 [`docs/ir-design.md`](docs/ir-design.md)。要点：
 
-每条上下文条目统一表达为：
-
-| 字段 | 含义 |
-| --- | --- |
-| `id` | 条目唯一标识 |
-| `kind` | `system` / `user` / `assistant` / `tool_call` / `tool_result` / `summary` … |
-| `role` | 原始角色 |
-| `tokens` | 估算 token 数 |
-| `source` | 宿主 + 原始路径或偏移 |
-| `hash` | 内容哈希，用于去重与稳定性判断 |
-| `mutability` | `immutable` / `replayable` / `regenerable` |
-| `cache_boundary` | 是否处于供应商前缀缓存边界 |
-| `prov` | 来源证明：哪个 adapter、哪次解析 |
-
-### Adapter 契约
-
-每个 adapter 负责：
-
-- `detect`：判断能否处理该数据源
-- `parse`：产出 IR 条目
-- `render`：把 IR 条目还原成宿主可消费的形式（写回阶段才需要）
-
-capability manifest 声明能力：`read_logs` / `read_live` / `write_back` / `metrics`
-
-### 数据源
-
-- omp：agent session JSONL、运行日志
-- pi：session JSONL
+- 四个视图的完整定义与为什么是这四个
+- 五家 agent（omp / pi / dsh / claude code / codex）上下文本体的实测盘点
+- 校准 oracle：omp 的 `~/.omp/logs/http-400-requests/*.json` 存有真正发出去的请求体
+- 与 `dsh-context` 的功能对照
 
 ## 路线
 
-| 阶段 | 内容 | 写回 |
+| 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| P0 | 2 只读 adapter + IR + CLI 报告 | 无 |
-| P1 | Web 面板 | 无 |
-| P2 | 遗忘策略 dry-run | 无 |
-| P3 | 写回代理 | 有，可回滚 |
+| P0 | omp adapter + CLI 报告 + JSON 契约 | ✅ |
+| P1 | pi adapter + Web 面板（静态 HTML，无框架） | 待做 |
+| P2 | dsh / claude / codex adapter | 待做 |
 
-## 约束
+## 边界
 
-- P0–P2 零写回：只读，不改宿主任何状态
-- 裁剪与删除必须可回滚，原始内容不丢
-- 冲突未消解的内容不删也不摘要
+只读。不压缩、不写回、不干预、不注册插件。
 
-## 历史
+## License
 
-本仓库原为 `go-proxy-search`——Go 多引擎搜索聚合器（Bing / 360 / 百度），已被后续项目吸收，
-2026-12-10 归档后复用为 agent 上下文实验台。
-
-旧代码完整保留：
-
-- 分支 `archive/search-v1`
-- tag `search-v1-final`
-
-原仓库提交未做任何改写或删除。
+Apache-2.0
