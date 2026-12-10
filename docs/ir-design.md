@@ -266,6 +266,47 @@ tool_calls 参数 Top：bash 121,913（×364）、write 113,681（×51）、edit
 
 **不借鉴的**：dsh-context 的类型系统是为「可写回」设计的（`DiffOp`、`PromptChange`）。本项目只读，不需要。
 
+## 6.5 线格式 vs JSONL 重建（实测对比）
+
+**同一会话，两条路径的成分比例差 ~2pp，成分种类不同（thinking 是否被计入取决于 provider）。**
+
+| 路径 | 数据源 | 可信度 | 适用 |
+|---|---|---|---|
+| 线格式 | `ctxpipe` 录制的真实请求体 | **真值** | 当前上下文构成、工具定义、消息序列 |
+| JSONL | 宿主落盘的会话文件 | **推测**（成分比例差 ~2pp，token 估算） | 离线/历史审计、压缩回溯、分支选择 |
+
+**结论：线格式是主路径。JSONL 只在离线或历史场景用。**
+
+`ctxpipe` 是一个本地 HTTP 代理（`cmd/ctxpipe`），宿主把 baseURL 指过来即可：
+
+```
+# mock 模式（离线实验）
+ctxpipe --listen 127.0.0.1:8787 --mock --out ~/.ctxlab/captures
+
+# 转发模式（真实 provider，录到 usage 精确 token）
+ctxpipe --listen 127.0.0.1:8787 --upstream https://api.openai.com --out ~/.ctxlab/captures
+```
+
+宿主配置（以 omp 为例）：
+
+```yaml
+# ~/.omp/agent/models.yml
+providers:
+  ctxpipe:
+    baseUrl: http://127.0.0.1:8787/v1
+    api: openai-completions
+    apiKey: '123456'
+    models:
+    - id: probe
+      name: probe
+      contextWindow: 128000
+      maxTokens: 8192
+```
+
+切换模型：`omp --model ctxpipe/probe`。
+
+安全：Authorization 头不落盘；请求体中密钥字段打码；录制文件 0600 权限，只留本地。
+
 ## 7. 实现
 
 ### 7.1 结构
