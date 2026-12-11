@@ -7,7 +7,7 @@
 > **历史资料说明**：本文档第 3 章（五家 agent 存储调研）、第 4 章（计量口径里的推算方法）、
 > 6.5 节（线格式 vs JSONL 对比）、7.4 节（pi 偏差）记录的是**会话 JSONL 重建路径**的调研与实测。
 > 该路径已于 2026-12-11 整条删除，代码不再存在。保留这些内容是因为它们记录了「为什么删」的证据。
-> 删除记录见 [`jsonl-path-removed.md`](jsonl-path-removed.md)。
+> 删除记录见 [`jsonl-path-removed.md`](../jsonl-path-removed.md)。
 > **现状：只有线格式一条路径。**
 
 ---
@@ -25,7 +25,7 @@
 
 原因：干预的前提是「知道自己在动什么」。先把尺子做准。
 
-**为什么不用会话文件**：会话 JSONL 是上下文的残骸，不是上下文。重建就得猜，猜错的部分混在报告里看不出来。见 [`jsonl-path-removed.md`](jsonl-path-removed.md)。
+**为什么不用会话文件**：会话 JSONL 是上下文的残骸，不是上下文。重建就得猜，猜错的部分混在报告里看不出来。见 [`jsonl-path-removed.md`](../jsonl-path-removed.md)。
 
 ## 2. 四个视图
 
@@ -87,7 +87,7 @@
 
 ## 3. 五家 agent 的上下文存储（实测，历史资料）
 
-> ⚠️ **本章记录的是会话 JSONL 重建路径的调研**。该路径已删除（见 [`jsonl-path-removed.md`](jsonl-path-removed.md)）。
+> ⚠️ **本章记录的是会话 JSONL 重建路径的调研**。该路径已删除（见 [`jsonl-path-removed.md`](../jsonl-path-removed.md)）。
 > 本章保留作为「为什么不用会话文件重建」的证据，以及未来支持多宿主时对各家存储格式的参考。
 > **注意**：这些格式信息只能用来回答「宿主把什么落盘了」，不能用来回答「上下文里有什么」——后者只有线格式能给。
 
@@ -185,7 +185,7 @@
 
 ## 4. 计量口径（历史资料：会话 JSONL 路径的方法论）
 
-> ⚠️ **本章记录的是会话 JSONL 重建路径的计量方法**，该路径已删除（见 [`jsonl-path-removed.md`](jsonl-path-removed.md)）。
+> ⚠️ **本章记录的是会话 JSONL 重建路径的计量方法**，该路径已删除（见 [`jsonl-path-removed.md`](../jsonl-path-removed.md)）。
 > 线格式路径的计量口径简单得多：上游返回 `usage` 就是精确 token，没有就只给字符并标「未计」，**不做任何折算**。
 > 本章保留作为「为什么不做折算」的历史记录。
 
@@ -415,7 +415,7 @@ OK  body bytes:     [28613, 28846, 29079, 29312, 29545, 29778]
 
 原 pi 偏差记录（供追溯）：`context_edit` 未扣除、活跃叶子取值规则、压缩保留区间、`usage` 条目处理——随代码一并移除。
 
-删除理由与实测证据见 [`jsonl-path-removed.md`](jsonl-path-removed.md)。
+删除理由与实测证据见 [`jsonl-path-removed.md`](../jsonl-path-removed.md)。
 
 ## 8. 路线
 
