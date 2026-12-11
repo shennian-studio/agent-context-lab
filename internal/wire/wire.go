@@ -1,7 +1,6 @@
 // Package wire 解析 ctxpipe 录下的线上请求体。
 //
-// 与 internal/omp、internal/pi 的区别：那两个从**会话文件重建**上下文（推测），
-// 这里直接读**真正发出去的请求体**（真值）。不需要猜宿主怎么组装。
+// 直接读**真正发出去的请求体**（真值）。不需要猜宿主怎么组装上下文。
 package wire
 
 import (
@@ -31,7 +30,7 @@ type Capture struct {
 	Response  json.RawMessage `json:"response,omitempty"`
 }
 
-// Component 是上下文的一个成分。与 JSONL 路径共用同一套 9 类，便于交叉核对。
+// Component 是上下文的一个成分，按线上请求体逐段切分。
 type Component struct {
 	Kind  string `json:"kind"`
 	Count int    `json:"count"`

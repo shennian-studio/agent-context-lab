@@ -1,23 +1,31 @@
 # 上下文可视化工具台 · 设计
 
-> 状态：P0 已落地（omp + pi adapter），2026-12-10
+> 状态：P0.5 线格式路径已落地（`ctxpipe` 录制 + `ctxlab wire` 分析），2026-12-11
 > 定位：**只读的上下文可视化工具台**。回答「这轮上下文里到底有什么、怎么跑的」。
 > 不做压缩，不做写回，不做干预。
+
+> **历史资料说明**：本文档第 3 章（五家 agent 存储调研）、第 4 章（计量口径里的推算方法）、
+> 6.5 节（线格式 vs JSONL 对比）、7.4 节（pi 偏差）记录的是**会话 JSONL 重建路径**的调研与实测。
+> 该路径已于 2026-12-11 整条删除，代码不再存在。保留这些内容是因为它们记录了「为什么删」的证据。
+> 删除记录见 [`jsonl-path-removed.md`](jsonl-path-removed.md)。
+> **现状：只有线格式一条路径。**
 
 ---
 
 ## 1. 范围与边界
 
-**做什么**：把 agent 宿主的会话存储读出来，还原「这一轮真正送进模型的上下文」，然后用图和表让人看懂它的构成、演进和关键节点。
+**做什么**：录下 agent 宿主真正发出去的请求体（线格式），然后用图和表让人看懂它的构成、演进和关键节点。
 
 **不做什么**：
 
 - 不实现压缩器
 - 不写回宿主
 - 不做遗忘/干预策略
-- 不做 token 精确分词（成分内部拆分是按比例折算的估算）
+- 不从会话文件重建上下文（该路径已删除）
 
 原因：干预的前提是「知道自己在动什么」。先把尺子做准。
+
+**为什么不用会话文件**：会话 JSONL 是上下文的残骸，不是上下文。重建就得猜，猜错的部分混在报告里看不出来。见 [`jsonl-path-removed.md`](jsonl-path-removed.md)。
 
 ## 2. 四个视图
 
@@ -77,7 +85,11 @@
 
 不做这个，视图 1–3 的数字就没有确定的含义。
 
-## 3. 五家 agent 的上下文存储（实测）
+## 3. 五家 agent 的上下文存储（实测，历史资料）
+
+> ⚠️ **本章记录的是会话 JSONL 重建路径的调研**。该路径已删除（见 [`jsonl-path-removed.md`](jsonl-path-removed.md)）。
+> 本章保留作为「为什么不用会话文件重建」的证据，以及未来支持多宿主时对各家存储格式的参考。
+> **注意**：这些格式信息只能用来回答「宿主把什么落盘了」，不能用来回答「上下文里有什么」——后者只有线格式能给。
 
 全部经实测确认，非推测。这是「通用工具台」需要面对的现实差异。
 
@@ -171,7 +183,11 @@
 | 压缩摘要、system checkpoint 的实际形态 | 真实字节序列（StablePrefix 冻结、wire 序列化、图片 token 规则） |
 | `context_edit` 造成的剔除/替换效果 | 宿主没落盘的部分（如 claude code 的系统提示词） |
 
-## 4. 计量口径
+## 4. 计量口径（历史资料：会话 JSONL 路径的方法论）
+
+> ⚠️ **本章记录的是会话 JSONL 重建路径的计量方法**，该路径已删除（见 [`jsonl-path-removed.md`](jsonl-path-removed.md)）。
+> 线格式路径的计量口径简单得多：上游返回 `usage` 就是精确 token，没有就只给字符并标「未计」，**不做任何折算**。
+> 本章保留作为「为什么不做折算」的历史记录。
 
 这是工具台可信度的核心。**分级标注，不混用。**
 
@@ -266,7 +282,10 @@ tool_calls 参数 Top：bash 121,913（×364）、write 113,681（×51）、edit
 
 **不借鉴的**：dsh-context 的类型系统是为「可写回」设计的（`DiffOp`、`PromptChange`）。本项目只读，不需要。
 
-## 6.5 线格式 vs JSONL 重建（实测对比）
+## 6.5 线格式 vs JSONL 重建（实测对比，历史资料）
+
+> ⚠️ 本节记录的是删除前的对比实测。**JSONL 重建路径已整条删除**，现在只有线格式一条路径。
+> 保留本节是因为它就是删除决定的证据。
 
 **同一会话，两条路径的成分比例差 ~2pp，成分种类不同（thinking 是否被计入取决于 provider）。**
 
@@ -275,7 +294,7 @@ tool_calls 参数 Top：bash 121,913（×364）、write 113,681（×51）、edit
 | 线格式 | `ctxpipe` 录制的真实请求体 | **真值** | 当前上下文构成、工具定义、消息序列 |
 | JSONL | 宿主落盘的会话文件 | **推测**（成分比例差 ~2pp，token 估算） | 离线/历史审计、压缩回溯、分支选择 |
 
-**结论：线格式是主路径。JSONL 只在离线或历史场景用。**
+**当时的结论是「线格式是主路径，JSONL 只在离线或历史场景用」。实际执行时发现：保留一条推算路径的唯一价值是「接不到管道时的兜底」，但它给的是推算值，用户仍无法判断该不该信——错的尺子比没尺子更危险。因此于 2026-12-11 删除 JSONL 路径。**
 
 `ctxpipe` 是一个本地 HTTP 代理（`cmd/ctxpipe`），宿主把 baseURL 指过来即可：
 
@@ -312,83 +331,111 @@ providers:
 ### 7.1 结构
 
 ```
-cmd/ctxlab/main.go        CLI：ctxlab omp|pi <files> [--json out.json] [--last N]
-internal/omp/omp.go       会话解析：Entry / Message / Usage / Snapshot / Part / Session
-                          ContextPath()  —— 沿 parentId 回溯选活动叶子
-internal/omp/report.go    BuildReport() —— 活跃段 / 路径累计双口径统计
-internal/pi/pi.go         pi 会话解析：Entry / PiMessage / Usage / Tool / ContextEdit
-                          ContextPath()  —— 官方叶子规则 + context_edit
-internal/pi/report.go     BuildReport() —— 三段式管线建模
-internal/report/report.go 渲染层数据契约 + 终端渲染 + JSON 输出
+cmd/ctxpipe/main.go        本地 HTTP 录制服务：录下宿主真正发出去的请求体
+                           --mock 模式扮演模型服务（可返回 tool_call 驱动多轮）
+internal/wire/wire.go      解析录制文件 → 成分构成 / 工具定义 / 演进
+cmd/ctxlab/main.go         CLI：ctxlab wire <files> [--json out.json]
+scripts/mock-e2e.sh        起 mock 供应商 → 真跑 omp → 断言上下文叠加 → 打印分析
 ```
 
-**容错**：两个 parser 都用 `json.RawMessage` 逐字段解，字段类型不匹配只跳过该字段而不是丢弃整条。踩过的坑：pi 的 `version` 是数字，声明成 string 会导致 session 头被静默丢掉。
+**容错**：解析器用 `json.RawMessage` 逐字段解，字段类型不匹配只跳过该字段而不是丢弃整条。
 
 ### 7.2 JSON 契约（Web 面板消费）
 
 ```jsonc
 {
-  "agent": "omp",
-  "sessionId": "01a258e3-...",
-  "source": "/root/.omp/agent/sessions/-tmp/....jsonl",
-  "generatedAt": "2026-12-10T10:38:00Z",
-  "entries": 6962,
-  "live": {                       // 活跃上下文边界
-    "afterCompaction": true,
-    "compactionId": "c2d51e1d",
-    "firstKeptEntryId": "0f7ccb1e",
-    "compactionTimestamp": "2026-12-10T10:23:36.577Z",
-    "entries": 490,
-    "chars": 331747
+  "source": "/root/.ctxlab/captures/capture-20261211-073434.jsonl",
+  "summary": {
+    "requests": 6,
+    "models": ["probe"],
+    "protocols": ["openai"],
+    "finalChars": 27395,
+    "finalTokens": 0,
+    "tokensExact": false,      // 上游返回 usage 时为 true
+    "toolSchemaChars": 16423,
+    "toolCount": 11
   },
-  "composition": [ /* 活跃上下文成分 */ ],
-  "history":     [ /* 路径累计成分 */ ],
-  "turns":       [ /* 水位演进 */ ],
-  "compactions": [ /* 压缩事件 */ ],
-  "tools":        [ /* 活跃段工具参数体积 */ ],
-  "toolsHistory": [ /* 路径累计工具参数体积 */ ],
-  "summary": { /* 峰值 / 累计 / 压缩次数 / 剪枝数 / 成本 */ }
+  "requests": [
+    {
+      "seq": 6,
+      "timestamp": "2026-12-11T07:34:37Z",
+      "model": "probe",
+      "protocol": "openai",
+      "stream": true,
+      "messageCount": 12,
+      "toolCount": 11,
+      "totalChars": 27395,
+      "deltaFromPrev": 38,
+      "hasReasoning": false,
+      "components": [            // 上下文成分构成
+        { "kind": "system_prompt", "count": 1, "chars": 10565 },
+        { "kind": "tool_def",      "count": 1, "chars": 16423 },
+        { "kind": "user",          "count": 1, "chars": 217 },
+        { "kind": "tool_call",     "count": 5, "chars": 150 },
+        { "kind": "tool_result",   "count": 5, "chars": 40 }
+      ],
+      "tools": [                 // 实际发出去的工具定义
+        { "name": "bash", "descriptionChars": 904, "paramsChars": 591, "totalChars": 1499 }
+      ]
+    }
+  ]
 }
 ```
 
-### 7.3 P0 已验证行为
+### 7.3 已验证行为（线格式路径）
 
-**omp**（`2026-12-09` 真实会话，6962 条上下文路径条目）：
+**录制层（`ctxpipe`）**：
 
-- 上下文路径正确沿 `parentId` 回溯，排除了 abandoned 的分叉支线
-- 活跃段边界 = 最后一次 handoff 压缩的 `firstKeptEntryId`
-- 成分 token 合计与 omp 自记 `promptTokens` 偏差 ≤ 3 token
-- 剪枝计数：全路径 124 条，与独立统计一致
-- 8 次压缩事件全部识别，保留率 11.1%–25.9%
+- 录下宿主真正发出去的请求体——零推测
+- Authorization 等凭证头不落盘；请求体密钥形态字段打码
+- 录制文件 0600 权限
+- OpenAI 与 Anthropic 两种协议，非流式与流式都支持
+- mock 模式可返回 `tool_call` 驱动宿主执行工具并回传结果，多轮上下文真叠加
 
-**pi**：
+**分析层（`ctxlab wire`）**：
 
-- 三段式管线建模，跨 agent 对比时上下文构成可核对
-- prompt 口径 `usage.input + usage.cacheRead` 已实测与独立实现一致
-- 上下文路径经独立实现交叉验证一致
+- 成分构成：逐段切分请求体，给出条目数与字符数
+- 工具定义：逐个列出 description / schema 字符数
+- 演进：每轮请求体字符数与增量
+- token：上游返回 `usage` 时为精确值，否则明确标出「未计」，不做折算
 
-### 7.4 已知偏差（pi）
+**端到端回归**（`scripts/mock-e2e.sh`）：
 
-pi 的活跃上下文重建尚未完全对齐官方规范：
+```
+OK  requests=6  tool_calls=5  tool_results=5
+OK  message counts: [2, 4, 6, 8, 10, 12]
+OK  body bytes:     [28613, 28846, 29079, 29312, 29545, 29778]
+```
 
-1. `context_edit`（`replacement: null`）应把目标条目**剔出模型上下文**，当前只计了数量，未从字符/token 中扣除
-2. 活跃叶子应取**文件最后一条**（`model_usage` 捕获的 `activeLeafId` 回退），当前用的是「时间戳最新的叶子」
-3. 压缩保留区间应为 `[firstKeptEntryId, compaction)` 的**非 system** 条目，且压缩前的 system message 折叠进 checkpoint 而不回放
-4. `usage` / `model_usage` 条目应计入 token/成本总计但不进上下文，当前未处理
+断言的是行为而非文本：必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长。
 
-omp 侧需要单独核——它没有 `context_edit` 条目，剪枝走 message 上的 `prunedAt` 字段，机制不同。
+### 7.4 会话 JSONL 路径（已删除）
+
+`ctxlab omp` / `ctxlab pi` 及其 `internal/omp`、`internal/pi`、`internal/report` 已整条删除。
+
+原 pi 偏差记录（供追溯）：`context_edit` 未扣除、活跃叶子取值规则、压缩保留区间、`usage` 条目处理——随代码一并移除。
+
+删除理由与实测证据见 [`jsonl-path-removed.md`](jsonl-path-removed.md)。
 
 ## 8. 路线
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| P0 | omp + pi adapter + CLI 报告 + JSON 契约 | ✅ 已落地（pi 有 4 条已知偏差） |
-| P1 | 修 pi 偏差 + Web 面板（静态 HTML，无框架） | 待做 |
-| P2 | dsh / claude / codex adapter | 待做 |
+| P0.5 | `ctxpipe` 线格式录制 + mock 供应商 + 多轮回归 + `ctxlab wire` | ✅ 已落地 |
+| P1 | Web 面板（静态 HTML，无框架） | 待做 |
+| P2 | 多宿主支持（dsh / claude / codex） | 待做 |
 
-**排序依据是可证伪性**：omp 有真实线格式 dump 当 oracle，pi 有官方格式文档 + 官方构建管线文档当 oracle；dsh / claude / codex 是纯逆向，排在后面。
+**排序依据是可证伪性**：线格式对任何 OpenAI / Anthropic 协议宿主都成立，宿主无关；接不上的宿主需要逐个逆向各家存储格式，排后面。
 
 ## 9. 未验证项
+
+线格式路径：
+
+- 上游返回 `usage` 的场景尚未实测（转发模式需要真实 provider，未在授权范围内验证）
+- Anthropic 协议只验证了请求体解析与响应构造，未接真实 Anthropic 宿主
+- 压缩/剪枝过程在线格式里看不到——请求体只有结果，没有过程。这是原理性缺口，不是 bug
+
+历史调研（JSONL 路径，已删除，仅供追溯）：
 
 - claude 压缩摘要的落点
 - claude fork 场景下 `isInitial` 的 `agent_listing_delta` 是否断链
