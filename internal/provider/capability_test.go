@@ -1483,3 +1483,95 @@ func TestAnthropicCacheBelowMinimum(t *testing.T) {
 		t.Errorf("低于最小前缀不应写缓存，实际 cache_creation=%d", out.Usage.CacheCreationInputTokens)
 	}
 }
+
+// 真实客户端的两种 thinking 形态（实测 dsh / claude CLI）：
+//
+//   - {"type":"enabled"} 不带 budget_tokens
+//   - {"type":"adaptive","display":"updates"} —— updates 是 beta 值，
+//     官方 SDK 的稳定枚举里没有，但 claude CLI 真在发
+//
+// mock 比真 API 还严会把客户端挡在门外——请求一 400，这一轮上下文就录不下来。
+func TestAnthropicAcceptsRealClientThinkingShapes(t *testing.T) {
+	srv := newTestServer(t, Options{ModelID: "claude-mock", Text: "ok"})
+
+	cases := []struct {
+		name     string
+		thinking map[string]any
+	}{
+		{"enabled without budget_tokens", map[string]any{"type": "enabled"}},
+		{"adaptive with updates display", map[string]any{"type": "adaptive", "display": "updates"}},
+		{"enabled with valid budget", map[string]any{"type": "enabled", "budget_tokens": 2048}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, raw := postJSON(t, srv.URL+"/v1/messages", map[string]any{
+				"model":      "claude-mock",
+				"max_tokens": 32000,
+				"messages":   []any{map[string]any{"role": "user", "content": "hi"}},
+				"thinking":   c.thinking,
+			})
+			var env anthropicErrorEnvelope
+			if json.Unmarshal(raw, &env) == nil && env.Type == "error" {
+				t.Fatalf("被拒绝了：%s", env.Error.Message)
+			}
+			var out anthropicResponse
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatal(err)
+			}
+			if out.Type != "message" {
+				t.Errorf("type = %q, want message", out.Type)
+			}
+		})
+	}
+}
+
+// thinking.budget_tokens 给了就要校验范围——超了得报错。
+func TestAnthropicRejectsBudgetOutOfRange(t *testing.T) {
+	srv := newTestServer(t, Options{ModelID: "claude-mock", Text: "ok"})
+
+	// 低于 1024
+	_, raw := postJSON(t, srv.URL+"/v1/messages", map[string]any{
+		"model":      "claude-mock",
+		"max_tokens": 32000,
+		"messages":   []any{map[string]any{"role": "user", "content": "hi"}},
+		"thinking":   map[string]any{"type": "enabled", "budget_tokens": 512},
+	})
+	var env anthropicErrorEnvelope
+	json.Unmarshal(raw, &env)
+	if env.Type != "error" {
+		t.Errorf("budget_tokens=512 应报错，实际 %s", raw)
+	}
+
+	// 不小于 max_tokens
+	_, raw = postJSON(t, srv.URL+"/v1/messages", map[string]any{
+		"model":      "claude-mock",
+		"max_tokens": 2048,
+		"messages":   []any{map[string]any{"role": "user", "content": "hi"}},
+		"thinking":   map[string]any{"type": "enabled", "budget_tokens": 4096},
+	})
+	json.Unmarshal(raw, &env)
+	if env.Type != "error" {
+		t.Errorf("budget_tokens >= max_tokens 应报错，实际 %s", raw)
+	}
+}
+
+// 思考 token 不能超过 budget_tokens。
+func TestAnthropicThinkingRespectsBudget(t *testing.T) {
+	srv := newTestServer(t, Options{ModelID: "claude-mock", Text: "ok"})
+
+	_, raw := postJSON(t, srv.URL+"/v1/messages", map[string]any{
+		"model":      "claude-mock",
+		"max_tokens": 32000,
+		"messages":   []any{map[string]any{"role": "user", "content": "hi"}},
+		"thinking":   map[string]any{"type": "enabled", "budget_tokens": 1024},
+	})
+	var out anthropicResponse
+	json.Unmarshal(raw, &out)
+	if out.Usage.OutputTokensDetails == nil {
+		t.Fatal("缺 output_tokens_details")
+	}
+	if out.Usage.OutputTokensDetails.ThinkingTokens > 1024 {
+		t.Errorf("thinking_tokens = %d，超出 budget_tokens=1024",
+			out.Usage.OutputTokensDetails.ThinkingTokens)
+	}
+}

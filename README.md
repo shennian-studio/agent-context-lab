@@ -148,6 +148,23 @@ OK  prompt tokens:  [7111, 7159, 7207, 7255, 7303, 7351] (exact, cl100k_base)
 
 删除理由、删除范围、遗留缺陷与复现方式，见 [`docs/jsonl-path-removed.md`](docs/jsonl-path-removed.md)。
 
+### 多宿主
+
+mock 供应商要能服务真实 agent 宿主。各家的 baseURL 注入点不一样：
+
+| 宿主 | 协议 | 注入点 |
+|---|---|---|
+| **omp** | Chat Completions | `~/.omp/agent/models.yml` 的 `providers.<name>.baseUrl` |
+| **pi** | Chat Completions | `PI_CODING_AGENT_DIR` 下的 `models.json` + `auth.json` |
+| **opencode** | Chat Completions | cwd 下的 `opencode.json` → `provider.<name>.options.baseURL` |
+| **codex** | Responses | `CODEX_HOME/config.toml` 的 `[model_providers.<name>]` |
+| **dsh** | Anthropic Messages | `DEEPSEEK_BASE_URL` + `DEEPSEEK_API_KEY` |
+| **claude** | Anthropic Messages | `ANTHROPIC_BASE_URL`（⚠️ `~/.claude/settings.json` 的 env 块会覆盖它） |
+
+实测五家真实宿主打同一个 mock 供应商，**全部 200**，且每轮复算与上游记账差 **0**。
+
+三个坑、真实请求体的差异、流式 usage 的位置差异，见 [`docs/multi-host.md`](docs/multi-host.md)。
+
 ## 四个视图
 
 | 视图 | 回答的问题 |
@@ -220,6 +237,7 @@ anthropic  上游  57  复算  57  差 0
 ## 设计
 
 - 当前主线：[`docs/design.md`](docs/design.md)
+- 多宿主接入点（各家的 baseURL 注入点与三个坑）：[`docs/multi-host.md`](docs/multi-host.md)
 - 会话 JSONL 路径的删除决定：[`docs/jsonl-path-removed.md`](docs/jsonl-path-removed.md)
 - 归档文档（已不用的历史资料）：[`docs/old/`](docs/old/)
 
@@ -239,7 +257,7 @@ anthropic  上游  57  复算  57  差 0
 | P1 | Web 面板（静态 HTML，无框架） | 完成 |
 | P1.5 | mock 供应商覆盖 OpenAI Chat / Responses / Anthropic 三套协议表面 | 完成 |
 | **P2** | **三套协议的分析器适配**（录制层按路径识别协议，分析层按协议分派口径） | **完成** |
-| P2.5 | 更多宿主（dsh / codex / claude code）的真实请求体形态适配 | 待做 |
+| **P2.5** | **五家真实宿主（omp / pi / codex / dsh / claude / opencode）实测接入** | **完成** |
 | P3 | 「定位」视图（分支选择路径） | 待做 |
 
 ## 边界

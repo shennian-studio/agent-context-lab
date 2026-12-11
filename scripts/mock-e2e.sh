@@ -20,7 +20,6 @@ TURNS=5
 TOOL="bash"
 PORT=8787
 LISTEN="127.0.0.1:${PORT}"
-CAPTURE_DIR="${HOME}/.ctxlab/captures"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -41,37 +40,98 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 go build -o ./ctxpipe ./cmd/ctxpipe || fail "build ctxpipe"
 go build -o ./ctxlab  ./cmd/ctxlab  || fail "build ctxlab"
 
-# 2. 起 mock 供应商
-mkdir -p "$CAPTURE_DIR"
-BEFORE="$(ls "$CAPTURE_DIR"/*.jsonl 2>/dev/null | wc -l)"
+# 2. 起 mock 供应商（捕获落进沙箱，不碰真实 ~/.ctxlab）
+SBX="$(mktemp -d -t ctxlab-sbx-XXXXXX)"
+mkdir -p "$SBX/captures" "$SBX/work" "$SBX/sessions"
+AGENT_LOG="$SBX/agent.log"
+PIPE_LOG="$SBX/pipe.log"
+# 零残留校验的基线：跑动开始时刻
+touch "$SBX/start"
+
+# 沙箱 HOME：只放一份最小 models.yml（只含 ctxpipe 这个假 provider）。
+#
+# 不复制用户真实的 ~/.omp/agent/models.yml——那份里有各家 provider 的密钥，
+# 复制进临时目录等于把密钥落一次盘。最小配置足够跑通。
+SANDBOX_HOME="$SBX/home"
+mkdir -p "$SANDBOX_HOME/.omp/agent"
+cat >"$SANDBOX_HOME/.omp/agent/models.yml" <<EOF
+providers:
+  ctxpipe:
+    name: ctxpipe
+    baseUrl: http://${LISTEN}/v1
+    api: openai-completions
+    apiKey: '123456'
+    models:
+    - id: probe
+      name: probe
+      reasoning: false
+      input: [text]
+EOF
+
+cleanup() {
+  kill "${PIPE_PID:-}" 2>/dev/null
+  # 沙箱目录级隔离：跑完即毁。子进程逃逸是尽力回收——
+  # 真正的内核级隔离得靠容器/VM，那是另一档重武器。
+  rm -rf "$SBX"
+}
+trap cleanup EXIT
 
 ./ctxpipe --listen "$LISTEN" --mock --mock-tool "$TOOL" --mock-turns "$TURNS" \
-  --out "$CAPTURE_DIR" >"${HOME}/.ctxlab/mock-e2e.log" 2>&1 &
+  --out "$SBX/captures" >"$PIPE_LOG" 2>&1 &
 PIPE_PID=$!
-trap 'kill $PIPE_PID 2>/dev/null' EXIT
 sleep 1
-kill -0 $PIPE_PID 2>/dev/null || fail "ctxpipe failed to start (see ~/.ctxlab/mock-e2e.log)"
+kill -0 $PIPE_PID 2>/dev/null || fail "ctxpipe failed to start (see $PIPE_LOG)"
 
 # 3. 真跑 agent 宿主
+#
+# 沙箱原则（借自 agentlink 的 withSandbox）：
+#   - HOME 指沙箱 → 宿主的 db / 日志 / 会话全落沙箱，真实 home 零污染
+#   - 工作目录指沙箱 → agent 的副作用全落在里面
+#   - 退出码要断言——不能 `|| true` 吞掉。宿主崩了或超时了，
+#     e2e 必须红，否则"跑通了"是假的。
 PROMPT="用 ${TOOL} 工具依次运行 echo alpha、echo beta、echo gamma，然后总结。"
 case "$AGENT" in
   omp)
-    ( cd "$HOME" && timeout 120 omp -p "$PROMPT" --model ctxpipe/probe --no-session ) \
-      >"${HOME}/.ctxlab/mock-e2e-agent.log" 2>&1 || true
+    # HOME + --cwd + --session-dir：把副作用全关进沙箱
+    ( cd "$SBX/work" && HOME="$SANDBOX_HOME" timeout 180 omp -p "$PROMPT" --model ctxpipe/probe \
+        --no-session --cwd "$SBX/work" --session-dir "$SBX/sessions" \
+        --max-time 150 ) >"$AGENT_LOG" 2>&1
+    AGENT_RC=$?
     ;;
   pi)
-    ( cd "$HOME" && timeout 120 pi -p "$PROMPT" --model ctxpipe/probe ) \
-      >"${HOME}/.ctxlab/mock-e2e-agent.log" 2>&1 || true
+    # pi 的 provider 配置指沙箱（PI_CODING_AGENT_DIR）
+    PI_DIR="$SBX/pi/agent"
+    mkdir -p "$PI_DIR"
+    cat >"$PI_DIR/models.json" <<EOF
+{
+  "providers": {
+    "ctxpipe": {
+      "baseUrl": "http://${LISTEN}/v1",
+      "api": "openai-completions",
+      "models": [{"id":"probe","name":"probe","reasoning":false,"input":["text"],"contextWindow":32000,"maxTokens":4096}]
+    }
+  }
+}
+EOF
+    printf '{"ctxpipe":{"type":"api_key","key":"123456"}}' >"$PI_DIR/auth.json"
+    ( cd "$SBX/work" && HOME="$SANDBOX_HOME" PI_CODING_AGENT_DIR="$PI_DIR" PI_MODEL=probe PI_PROVIDER=ctxpipe \
+        timeout 180 pi -p "$PROMPT" --model ctxpipe/probe ) >"$AGENT_LOG" 2>&1
+    AGENT_RC=$?
     ;;
   *) fail "unknown agent: $AGENT (expected omp or pi)" ;;
 esac
 sleep 1
 
+# 宿主退出码非 0 = 失败（超时是 124）
+if [ "$AGENT_RC" -ne 0 ]; then
+  echo "───── 宿主日志尾部 ─────" >&2
+  tail -30 "$AGENT_LOG" >&2
+  fail "宿主退出码 $AGENT_RC（124 = 超时）"
+fi
+
 # 4. 找最新捕获
-LATEST="$(ls -t "$CAPTURE_DIR"/*.jsonl 2>/dev/null | head -1)"
-[ -n "$LATEST" ] || fail "no capture produced"
-AFTER="$(ls "$CAPTURE_DIR"/*.jsonl 2>/dev/null | wc -l)"
-[ "$AFTER" -gt "$BEFORE" ] || fail "capture file not created"
+LATEST="$(ls -t "$SBX/captures"/*.jsonl 2>/dev/null | head -1)"
+[ -n "$LATEST" ] || { tail -30 "$AGENT_LOG" >&2; fail "no capture produced"; }
 
 # 5. 断言：必须出现 assistant(tool_calls) 与 tool(tool_result) 交替叠加，
 #    且每轮的 prompt token 都必须是精确值（mock 供应商真实分词）。
@@ -79,6 +139,15 @@ python3 - "$LATEST" "$TURNS" <<'PY'
 import json, sys
 path, want_turns = sys.argv[1], int(sys.argv[2])
 rows = [json.loads(l) for l in open(path)]
+
+# mock 供应商必须真的被打中——否则"跑通了"是假的。
+# （借自 agentlink 的 recordHit 命中计数思路）
+if not rows:
+    sys.exit("FAIL: mock 供应商零命中 —— 宿主没打到 mock")
+hits = {}
+for r in rows:
+    hits[r.get("protocol", "?")] = hits.get(r.get("protocol", "?"), 0) + 1
+print(f"OK  mock 命中 {len(rows)} 次  按协议 {hits}")
 
 def req_of(r):
     r = r.get("request") or {}
@@ -203,3 +272,20 @@ PY
 rc=$?
 rm -f "$PANEL"
 [ $rc -eq 0 ] || exit $rc
+
+# 8. 零残留校验
+#
+# 沙箱是"约定 + 尽力清理"，不是内核级隔离——但至少要证明
+# 真实 home 没被这次跑动碰过。这是借自 agentlink 的销毁后扫描思路。
+#
+# 基线用本次跑动开始时刻的标记文件：比"最近 N 分钟"精确——
+# 后者会把上一次跑的残留算到这次头上。
+echo ""
+echo "──────── 零残留校验 ────────"
+RESIDUE="$(find "$HOME/.omp" -newer "$SBX/start" -type f 2>/dev/null | head -5)"
+if [ -n "$RESIDUE" ]; then
+  echo "真实 ~/.omp 在测试期间被写入：" >&2
+  echo "$RESIDUE" >&2
+  fail "沙箱没兜住：真实 home 有残留"
+fi
+echo "OK  真实 home 零污染（~/.omp 未被写入）"

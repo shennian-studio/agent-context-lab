@@ -91,6 +91,33 @@
 
 **归一入口唯一**：多模态解析（`tokenizer.ContentParts`）与 Responses input 归一（`tokenizer.ResponsesInput`）都放在 `internal/tokenizer`，provider 与 wire 共用同一份实现。两边各写一套，diff 立刻不为 0。
 
+### 多宿主实测
+
+mock 供应商要能服务真实 agent 宿主。实测六家（omp / pi / codex / dsh / claude / opencode）
+打同一个本地 mock 供应商，全部 200，每轮复算与上游记账差 **0**。
+
+真实客户端暴露了两个 mock 侧的过严校验（已修）：
+
+- dsh 发 `thinking: {"type":"enabled"}` **不带 `budget_tokens`**——官方 SDK 标 Required，
+  但真实客户端就这么发。mock 比真 API 还严会把客户端挡在门外，请求一 400 这一轮就录不下来了。
+- claude 发 `thinking: {"type":"adaptive","display":"updates"}`——`updates` 是 beta 值，
+  官方 SDK 的稳定枚举里没有。
+
+还暴露了一个分析器侧的漏读（已修）：**Responses 与 Anthropic 的流式 usage 不在顶层**
+（`chunk.response.usage` / `chunk.message.usage`）。只看 `chunk.usage` 会把 codex 和
+claude 的上游 token 全读成 0。
+
+各家的注入点、坑、请求体差异，见 [`multi-host.md`](multi-host.md)。
+
+### 回归沙箱
+
+`mock-e2e.sh` 在一次性 tmpdir 里跑宿主：`HOME`、工作目录、会话目录全指沙箱，
+只放一份最小 `models.yml`（**不复制用户真实配置**——那里面有各家 provider 的密钥）。
+退出码要断言（不吞掉），跑完校验真实 `~/.omp` 零写入。
+
+诚实边界：tmpdir 是「约定 + 尽力清理」，不是内核级隔离。真正的隔离得靠容器/VM，
+那是另一档重武器。
+
 ### mock 供应商是真供应商
 
 不是「返回假字符串的假端点」。它按 OpenAI 与 Anthropic 的官方协议实现三套 API：
@@ -233,5 +260,5 @@ mock 供应商是本地真模型服务——不花钱、不依赖真 provider，
 | **P1** | **Web 面板**（静态 HTML，无框架，四个标签页） | ✅ 完成 |
 | **P1.5** | **mock 供应商覆盖 OpenAI Chat / Responses / Anthropic 三套协议表面** | ✅ 完成 |
 | **P2** | **三套协议的分析器适配**（录制层按路径识别协议，分析层按协议分派口径） | ✅ 完成 |
-| P2.5 | 更多宿主（dsh / codex / claude code）的真实请求体形态适配 | 待做 |
+| **P2.5** | **五家真实宿主实测接入**（omp / pi / codex / dsh / claude / opencode） | ✅ 完成 |
 | P3 | 「定位」视图（分支选择路径） | 待做 |

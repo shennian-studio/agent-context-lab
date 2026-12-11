@@ -349,3 +349,108 @@ func TestFlatToolFormatParsing(t *testing.T) {
 		t.Error("responses parameters 的参数长度应为 0 以外的值")
 	}
 }
+
+// Responses 流式的 usage 藏在 chunk.response.usage 里——
+// 只看顶层 chunk.usage 会把 codex 这类客户端的上游 token 全读成 0。
+//
+// 这条 fixture 是实测 codex 走 /responses + SSE 的真实响应形态。
+const responsesSSEResponse = `data: {"type":"response.created","response":{"id":"resp_1","object":"response","status":"in_progress","output":[]}}
+
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}
+
+data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":"hi"}
+
+data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"mock-probe","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]}],"usage":{"input_tokens":9002,"input_tokens_details":{"cache_write_tokens":8832,"cached_tokens":0},"output_tokens":5,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":9007}}}
+
+data: [DONE]
+
+`
+
+// Responses 的流式响应：上游 token 必须读得出来，且与复算一致。
+func TestResponsesSSETokenExtraction(t *testing.T) {
+	c := Capture{Request: json.RawMessage(responsesParityFixture), Protocol: "responses"}
+	// 响应以 JSON 字符串形式落盘
+	resp, _ := json.Marshal(responsesSSEResponse)
+	c.Response = resp
+
+	pt, ok := promptTokensFromResponse(c.Response)
+	if !ok {
+		t.Fatal("Responses 流式响应里读不到 prompt token")
+	}
+	if pt != 9002 {
+		t.Errorf("上游 prompt token = %d, want 9002", pt)
+	}
+
+	upstream, _ := provider.ResponsesPromptTokens(c.Request)
+	ours := responsesLayoutTokensOf(c)
+	if ours != upstream {
+		t.Errorf("Responses 流式请求：复算 %d, provider %d, diff %d", ours, upstream, ours-upstream)
+	}
+}
+
+// 三套 API 的 usage 位置不同，流式与非流式都要能读。
+func TestUsageExtractionAcrossProtocols(t *testing.T) {
+	cases := []struct {
+		name string
+		resp string
+		// sse 为 true 时响应以 JSON 字符串落盘（SSE 文本），
+		// 否则是原始 JSON 字节（非流式响应体）。
+		sse  bool
+		want int
+	}{
+		{
+			name: "chat completions non-stream",
+			resp: `{"usage":{"prompt_tokens":111,"completion_tokens":5,"total_tokens":116}}`,
+			want: 111,
+		},
+		{
+			name: "anthropic non-stream",
+			resp: `{"usage":{"input_tokens":222,"output_tokens":5}}`,
+			want: 222,
+		},
+		{
+			name: "responses non-stream",
+			resp: `{"usage":{"input_tokens":333,"output_tokens":5,"total_tokens":338}}`,
+			want: 333,
+		},
+		{
+			name: "chat completions stream",
+			resp: "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"usage\":{\"prompt_tokens\":444}}\n\ndata: [DONE]\n\n",
+			sse:  true,
+			want: 444,
+		},
+		{
+			// input_tokens 在 message_start 的 message.usage 里
+			name: "anthropic stream",
+			resp: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":555}}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+			sse:  true,
+			want: 555,
+		},
+		{
+			// usage 嵌在 response 里——只看顶层就漏
+			name: "responses stream",
+			resp: "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":666}}}\n\ndata: [DONE]\n\n",
+			sse:  true,
+			want: 666,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var resp json.RawMessage
+			if c.sse {
+				// SSE 文本以 JSON 字符串形式落盘
+				b, _ := json.Marshal(c.resp)
+				resp = b
+			} else {
+				resp = json.RawMessage(c.resp)
+			}
+			pt, ok := promptTokensFromResponse(resp)
+			if !ok {
+				t.Fatalf("读不到 prompt token：%s", c.resp)
+			}
+			if pt != c.want {
+				t.Errorf("prompt token = %d, want %d", pt, c.want)
+			}
+		})
+	}
+}

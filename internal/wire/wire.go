@@ -686,7 +686,7 @@ func usageDetails(resp json.RawMessage) usageBreakdown {
 			if json.Unmarshal([]byte(chunk), &cm) != nil {
 				continue
 			}
-			if u, ok := cm["usage"]; ok && u != nil {
+			if u := usageOfChunk(cm); u != nil {
 				usage = u
 			}
 		}
@@ -780,11 +780,40 @@ func promptTokensFromSSE(s string) (int, bool) {
 		if json.Unmarshal([]byte(payload), &chunk) != nil {
 			continue
 		}
-		if pt, ok := usagePromptTokens(chunk["usage"]); ok {
+		if pt, ok := usagePromptTokens(usageOfChunk(chunk)); ok {
 			return pt, true
 		}
 	}
 	return 0, false
+}
+
+// usageOfChunk 从一个 SSE 分块里取出 usage 对象。
+//
+// 三套 API 的 SSE 放 usage 的位置不一样：
+//
+//	Chat Completions  chunk.usage
+//	Anthropic         chunk.usage（message_delta）
+//	                 chunk.message.usage（message_start —— input_tokens 在这）
+//	Responses         chunk.response.usage —— 嵌在 response 里！
+//
+// 只看顶层会漏掉两类客户端的上游 token：
+//   - Anthropic 流式（input_tokens 在 message_start.message.usage）
+//   - Responses 流式（usage 嵌在 response 里）
+//
+// 实测 codex 走 Responses + SSE、claude 走 Anthropic 流式，两边的上游 token
+// 全读成 0。
+func usageOfChunk(chunk map[string]any) any {
+	if u, ok := chunk["usage"]; ok && u != nil {
+		return u
+	}
+	for _, key := range []string{"response", "message"} {
+		if inner, ok := chunk[key].(map[string]any); ok {
+			if u, ok := inner["usage"]; ok && u != nil {
+				return u
+			}
+		}
+	}
+	return nil
 }
 
 // Errorf 便于上层统一包装。

@@ -186,6 +186,13 @@ func (p *Provider) anthropicMessages(w http.ResponseWriter, r *http.Request) {
 	thinkingTokens := 0
 	if req.Thinking != nil && req.Thinking.Type != "disabled" {
 		g.Reasoning = p.reasoningFor("medium")
+		// 给了 budget_tokens 就按它截——思考 token 计入 max_tokens，
+		// 超预算的思考不该出现。
+		if req.Thinking.BudgetTokens != nil && *req.Thinking.BudgetTokens > 0 {
+			if truncated, hit := applyMaxTokens(g.Reasoning, *req.Thinking.BudgetTokens); hit {
+				g.Reasoning = truncated
+			}
+		}
 		thinkingTokens, _ = countTokens(g.Reasoning)
 	}
 
@@ -334,10 +341,13 @@ func (req *anthropicRequest) validate(apiVersion string, requireMaxTokens bool) 
 		default:
 			return "thinking.type 非法，允许 enabled/disabled/adaptive/between_tools。"
 		}
-		if req.Thinking.Type == "enabled" {
-			if req.Thinking.BudgetTokens == nil {
-				return "thinking.budget_tokens 是必填参数。"
-			}
+		if req.Thinking.Type == "enabled" && req.Thinking.BudgetTokens != nil {
+			// 给了 budget_tokens 才校验范围。
+			//
+			// 不给不报错：官方 SDK 把它标成 Required，但真实客户端
+			// （实测 dsh）会发 {"type":"enabled"} 不带 budget_tokens。
+			// mock 比真 API 还严会把客户端挡在门外——请求一 400，
+			// 这一轮上下文就彻底录不下来了。真值优先于形式严苛。
 			if *req.Thinking.BudgetTokens < 1024 {
 				return "thinking.budget_tokens 必须大于等于 1024。"
 			}
@@ -347,9 +357,11 @@ func (req *anthropicRequest) validate(apiVersion string, requireMaxTokens bool) 
 		}
 		if req.Thinking.Display != "" {
 			switch req.Thinking.Display {
-			case "summarized", "omitted":
+			case "summarized", "omitted", "updates":
+				// updates 是 beta 值：官方 SDK 的稳定枚举里没有，
+				// 但 claude CLI 真在发（实测）。
 			default:
-				return "thinking.display 非法，允许 summarized/omitted。"
+				return "thinking.display 非法，允许 summarized/omitted/updates。"
 			}
 		}
 	}
