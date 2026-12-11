@@ -39,17 +39,31 @@
 
 | 组件 | 位置 | 职责 |
 |---|---|---|
-| **录制层** | `cmd/ctxpipe` | 本地 HTTP 服务。录下请求体；`--mock` 模式扮演模型服务，可返回 `tool_call` 驱动宿主执行工具 |
-| **分析层** | `internal/wire` | 切分请求体 → 成分构成 / 工具定义 / 演进 |
+| **录制层** | `cmd/ctxpipe` | 本地 HTTP 服务。录下请求体与响应体 |
+| **mock 供应商** | `internal/provider` | OpenAI 兼容的模型服务：`/v1/models`、`/v1/chat/completions`，usage 为真实 token |
+| **分析层** | `internal/wire` | 切分请求体 → 成分构成 / 工具定义 / 演进；读响应 usage → 精确 token |
 | **CLI** | `cmd/ctxlab wire` | 终端渲染 + JSON 输出（供 Web 面板消费） |
-| **回归** | `scripts/mock-e2e.sh` | 起 mock 供应商 → 真跑 omp → 断言上下文真的叠加 |
+| **回归** | `scripts/mock-e2e.sh` | 起 mock 供应商 → 真跑 omp → 断言上下文真的叠加且 token 精确 |
+
+### mock 供应商是真供应商
+
+不是「返回假字符串的假端点」。它按 OpenAI 的协议实现：
+
+| 端点 | 行为 |
+|---|---|
+| `GET /v1/models` | 返回合法模型列表（`object: list`） |
+| `POST /v1/chat/completions` | 非流式 / 流式 / `tool_calls`，错误也是 OpenAI 格式 |
+
+**usage 里的 token 是真的**：用 OpenAI 官方的 `cl100k_base` BPE 分词器，按 chat 模板规则计算（每条消息 3 token 固定开销 + 内容分词 + 名字 1 token，加上 assistant priming；工具定义整段计入）。不是硬编码的 0，也不是字符估算。
+
+BPE 词表内嵌在依赖里，**无需联网**。
 
 ## 四个视图
 
 | 视图 | 回答的问题 | 状态 |
 |---|---|---|
 | **组成** | 这轮上下文里，各部分占多少？ | ✅ 真值 |
-| **演进** | 上下文水位是怎么长起来的？ | ✅ 真值 |
+| **演进** | 上下文水位是怎么长起来的？ | ✅ 真值（字符 + 精确 token） |
 | **事件** | 中途发生了什么？ | ⚠️ 工具调用分布可统计；压缩/剪枝过程看不到 |
 | **定位** | 为什么这一轮是这条路径？ | ❌ 未做 |
 
@@ -62,12 +76,15 @@
 
 推算出来的 token 会被当成实测值用。「字符 × 系数 = token」这类折算一律不做。
 
+分析器要能同时读两种响应形态：非流式的 JSON 对象，流式的 SSE 文本（`usage` 在最后一个带 usage 的 data 块里）。**agent 宿主几乎都用 `stream:true`，只认 JSON 会漏掉全部 token。**
+
 ## 能力边界
 
 **能给**：
 
 - 上下文组成（逐成分条目数与字符数）
 - 上下文演进（每轮请求体字符数与增量）
+- **精确 token**（上游返回 `usage` 时——mock 供应商总是返回）
 - 工具定义逐个体积（description / schema）
 - 工具调用与结果分布
 - 多轮叠加的真实形态
@@ -75,7 +92,6 @@
 **给不了**：
 
 - **压缩/剪枝的过程**——请求体只有结果，没有过程。这是原理性缺口，不是 bug
-- **token 精确值**（上游不返回 `usage` 时）
 - **宿主内部状态**（缓存命中、路由决策、thinking 配置）
 
 ## 验证方式
@@ -84,7 +100,7 @@
 scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
 ```
 
-断言的是**行为**而非文本：捕获里必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长。否则脚本非 0 退出。
+断言的是**行为**而非文本：捕获里必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长，且每轮 prompt token 都必须是精确值。否则脚本非 0 退出。
 
 实测一次 5 轮：
 
@@ -92,9 +108,10 @@ scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
 OK  requests=6  tool_calls=5  tool_results=5
 OK  message counts: [2, 4, 6, 8, 10, 12]
 OK  body bytes:     [28613, 28846, 29079, 29312, 29545, 29778]
+OK  prompt tokens:  [7111, 7159, 7207, 7255, 7303, 7351] (exact, cl100k_base)
 ```
 
-mock 供应商是本地假模型服务——不花钱、不依赖真 provider，可反复跑。
+mock 供应商是本地真模型服务——不花钱、不依赖真 provider，可反复跑。
 
 ## 边界
 

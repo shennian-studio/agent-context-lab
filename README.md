@@ -48,14 +48,20 @@ go build -o ctxlab ./cmd/ctxlab
 
 ### 线格式路径（唯一路径）
 
-`ctxpipe` 扮演一个本地模型服务。agent 宿主把 baseURL 指过来，它自己组装上下文、自己执行工具、自己回传结果——我们只旁观录制。不花钱、不依赖真 provider，可反复跑。
+`ctxpipe` 扮演一个**真正的 OpenAI 兼容供应商**。agent 宿主把 baseURL 指过来，它自己组装上下文、自己执行工具、自己回传结果——我们只旁观录制。不花钱、不依赖真 provider，可反复跑。
+
+mock 供应商不是「返回假字符串的假端点」：
+
+- `GET /v1/models` —— 合法模型列表
+- `POST /v1/chat/completions` —— 非流式 / 流式 / tool_calls
+- **usage 里的 token 是真的**：用 OpenAI 官方的 cl100k_base BPE 分词器，按 chat 模板规则计算，不是硬编码的 0
 
 ```bash
 go build -o ctxpipe ./cmd/ctxpipe
 
 # 扮演 mock 供应商：每轮返回一个 tool_call，宿主执行后回传 tool_result
-./ctxpipe --listen 127.0.0.1:8787 --mock --mock-tool bash --mock-turns 5 \
-  --out ~/.ctxlab/captures
+./ctxpipe --listen 127.0.0.1:8787 --mock --mock-model probe \
+  --mock-tool bash --mock-turns 5 --out ~/.ctxlab/captures
 
 # 另一个终端：真跑宿主
 cd ~ && omp -p "用 bash 依次运行 echo a、echo b、echo c" --model ctxpipe/probe --no-session
@@ -64,13 +70,13 @@ cd ~ && omp -p "用 bash 依次运行 echo a、echo b、echo c" --model ctxpipe/
 ./ctxlab wire ~/.ctxlab/captures/capture-*.jsonl
 ```
 
-一条命令跑完整个回归（起 mock 供应商 → 真跑 omp → 断言上下文真的叠加 → 打印分析）：
+一条命令跑完整个回归（起 mock 供应商 → 真跑 omp → 断言上下文真的叠加且 token 精确 → 打印分析）：
 
 ```bash
 scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
 ```
 
-断言的是**行为**而非文本：捕获里必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长。否则脚本非 0 退出。
+断言的是**行为**而非文本：捕获里必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长，且每轮 prompt token 都必须是精确值。
 
 实测一次 5 轮的结果：
 
@@ -78,6 +84,7 @@ scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
 OK  requests=6  tool_calls=5  tool_results=5
 OK  message counts: [2, 4, 6, 8, 10, 12]
 OK  body bytes:     [28613, 28846, 29079, 29312, 29545, 29778]
+OK  prompt tokens:  [7111, 7159, 7207, 7255, 7303, 7351] (exact, cl100k_base)
 ```
 
 ### 会话 JSONL 路径已删除

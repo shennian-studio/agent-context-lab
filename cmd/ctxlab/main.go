@@ -62,7 +62,8 @@ func runWire(args []string) {
 	jsonOut := fs.String("json", "", "输出 JSON 到指定路径")
 
 	var files, flags []string
-	for i := range len(args) {
+	// 显式索引循环：需要在循环体内推进 i，range 版本每次迭代会重置 i。
+	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if strings.HasPrefix(a, "-") {
 			flags = append(flags, a)
@@ -171,10 +172,14 @@ func renderWire(rep *wire.Report) {
 	}
 
 	if len(rep.Requests) > 1 {
-		fmt.Printf("\n【上下文演进（字符口径）】\n")
+		fmt.Printf("\n【上下文演进】\n")
 		for _, r := range rep.Requests {
-			fmt.Printf("  #%-3d %-22s %9d 字符  %+9d  消息 %d\n",
+			fmt.Printf("  #%-3d %-22s %9d 字符  %+9d  消息 %d",
 				r.Seq, r.Timestamp[11:19], r.TotalChars, r.DeltaFromPrev, r.MessageCount)
+			if r.TokensExact {
+				fmt.Printf("  %6d token", r.PromptTokens)
+			}
+			fmt.Printf("\n")
 		}
 	}
 }

@@ -73,7 +73,8 @@ LATEST="$(ls -t "$CAPTURE_DIR"/*.jsonl 2>/dev/null | head -1)"
 AFTER="$(ls "$CAPTURE_DIR"/*.jsonl 2>/dev/null | wc -l)"
 [ "$AFTER" -gt "$BEFORE" ] || fail "capture file not created"
 
-# 5. 断言：必须出现 assistant(tool_calls) 与 tool(tool_result) 交替叠加
+# 5. 断言：必须出现 assistant(tool_calls) 与 tool(tool_result) 交替叠加，
+#    且每轮的 prompt token 都必须是精确值（mock 供应商真实分词）。
 python3 - "$LATEST" "$TURNS" <<'PY'
 import json, sys
 path, want_turns = sys.argv[1], int(sys.argv[2])
@@ -85,11 +86,52 @@ def req_of(r):
 
 calls = results = 0
 growth = []
+tokens = []
+exact_all = True
+
+def usage_from_response(raw):
+    """从响应里取 prompt token。响应可能是 JSON 对象，也可能是 SSE 文本。"""
+    if raw is None:
+        return 0
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.startswith("data:") or "\ndata:" in s:
+            # SSE 文本：扫 data 块找带 usage 的那个
+            for line in s.split("\n"):
+                line = line.strip()
+                if not line.startswith("data:"):
+                    continue
+                payload = line[5:].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                try:
+                    chunk = json.loads(payload)
+                except ValueError:
+                    continue
+                u = chunk.get("usage") or {}
+                pt = u.get("prompt_tokens") or u.get("input_tokens") or 0
+                if pt:
+                    return pt
+            return 0
+        # 非流式：可能是 JSON 文本，或落盘时被二次编码的 JSON 字符串
+        try:
+            raw = json.loads(s)
+        except ValueError:
+            return 0
+    if isinstance(raw, dict):
+        u = raw.get("usage") or {}
+        return u.get("prompt_tokens") or u.get("input_tokens") or 0
+    return 0
+
 for r in rows:
     msgs = req_of(r).get("messages", [])
     calls  = max(calls,  sum(1 for m in msgs if m.get("role") == "assistant" and m.get("tool_calls")))
     results= max(results,sum(1 for m in msgs if m.get("role") == "tool"))
     growth.append((len(msgs), r.get("bodyBytes", 0)))
+    pt = usage_from_response(r.get("response"))
+    tokens.append(pt)
+    if pt <= 0:
+        exact_all = False
 
 if calls == 0:
     sys.exit("FAIL: no assistant tool_calls in captured requests — host did not honour the mock")
@@ -110,9 +152,16 @@ lr = sum(1 for m in last if m.get("role") == "tool")
 if lc == 0 or lr == 0:
     sys.exit(f"FAIL: last request missing tool wiring (calls={lc}, results={lr})")
 
+# token 必须是精确值：mock 供应商真实分词，不是 0
+if not exact_all:
+    sys.exit(f"FAIL: prompt tokens not exact on every turn: {tokens}")
+if tokens[-1] <= tokens[0]:
+    sys.exit(f"FAIL: prompt tokens did not grow across turns: {tokens}")
+
 print(f"OK  requests={len(rows)}  tool_calls={calls}  tool_results={results}")
 print(f"OK  message counts: {[n for n, _ in growth]}")
 print(f"OK  body bytes:     {sizes}")
+print(f"OK  prompt tokens:  {tokens} (exact, cl100k_base)")
 PY
 rc=$?
 [ $rc -eq 0 ] || exit $rc

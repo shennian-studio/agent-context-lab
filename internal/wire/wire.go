@@ -429,21 +429,67 @@ func mustJSON(v any) string {
 }
 
 // promptTokensFromResponse 从上游响应里取 prompt token 总数。
+//
+// 响应有两种形态：
+//   - 非流式：JSON 对象，usage 在顶层
+//   - 流式：SSE 文本，usage 在最后一个带 usage 的 data 块里
+//
+// 两种都要能读——agent 宿主几乎都用 stream:true，只认 JSON 会漏掉全部 token。
 func promptTokensFromResponse(resp json.RawMessage) (int, bool) {
 	if len(resp) == 0 {
 		return 0, false
 	}
+
+	// 非流式：JSON 对象
 	var r map[string]any
-	if json.Unmarshal(resp, &r) != nil {
+	if json.Unmarshal(resp, &r) == nil {
+		if pt, ok := usagePromptTokens(r["usage"]); ok {
+			return pt, true
+		}
+	}
+
+	// 流式：SSE 文本。录制时以 JSON 字符串形式落盘。
+	var s string
+	if json.Unmarshal(resp, &s) != nil {
 		return 0, false
 	}
-	u, _ := r["usage"].(map[string]any)
-	if u == nil {
+	return promptTokensFromSSE(s)
+}
+
+// usagePromptTokens 从 usage 对象里取 prompt token（兼容 OpenAI 与 Anthropic 命名）。
+func usagePromptTokens(u any) (int, bool) {
+	m, ok := u.(map[string]any)
+	if !ok {
 		return 0, false
 	}
 	for _, k := range []string{"prompt_tokens", "input_tokens"} {
-		if v, ok := u[k].(float64); ok && v > 0 {
+		if v, ok := m[k].(float64); ok && v > 0 {
 			return int(v), true
+		}
+	}
+	return 0, false
+}
+
+// promptTokensFromSSE 扫描 SSE 分块，找带 usage 的那个。
+func promptTokensFromSSE(s string) (int, bool) {
+	if !strings.Contains(s, "data:") {
+		return 0, false
+	}
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		var chunk map[string]any
+		if json.Unmarshal([]byte(payload), &chunk) != nil {
+			continue
+		}
+		if pt, ok := usagePromptTokens(chunk["usage"]); ok {
+			return pt, true
 		}
 	}
 	return 0, false
