@@ -33,6 +33,40 @@ go build -o ctxlab ./cmd/ctxlab
 ./ctxlab pi <session.jsonl> --json report.json
 ```
 
+### 线格式路径（主路径）
+
+`ctxpipe` 扮演一个本地模型服务。agent 宿主把 baseURL 指过来，它自己组装上下文、自己执行工具、自己回传结果——我们只旁观录制。不花钱、不依赖真 provider，可反复跑。
+
+```bash
+go build -o ctxpipe ./cmd/ctxpipe
+
+# 扮演 mock 供应商：每轮返回一个 tool_call，宿主执行后回传 tool_result
+./ctxpipe --listen 127.0.0.1:8787 --mock --mock-tool bash --mock-turns 5 \
+  --out ~/.ctxlab/captures
+
+# 另一个终端：真跑宿主
+cd ~ && omp -p "用 bash 依次运行 echo a、echo b、echo c" --model ctxpipe/probe --no-session
+
+# 分析录到的真实请求
+./ctxlab wire ~/.ctxlab/captures/capture-*.jsonl
+```
+
+一条命令跑完整个回归（起 mock 供应商 → 真跑 omp → 断言上下文真的叠加 → 打印分析）：
+
+```bash
+scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
+```
+
+断言的是**行为**而非文本：捕获里必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长。否则脚本非 0 退出。
+
+实测一次 5 轮的结果：
+
+```
+OK  requests=6  tool_calls=5  tool_results=5
+OK  message counts: [2, 4, 6, 8, 10, 12]
+OK  body bytes:     [28613, 28846, 29079, 29312, 29545, 29778]
+```
+
 ### 已知偏差（pi）
 
 pi 的活跃上下文重建尚未完全对齐官方规范（[session-format](https://docs.pi.dev/latest/session-format) 的三段式管线）：
@@ -82,6 +116,7 @@ JSONL 路径**不可靠**：成分比例有偏差（实测差 ~2pp），token �
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | P0 | omp + pi adapter + CLI 报告 + JSON 契约 | 进行中（见已知偏差） |
+| P0.5 | `ctxpipe` 线格式录制 + mock 供应商 + 多轮回归脚本 | 完成 |
 | P1 | Web 面板（静态 HTML，无框架） | 待做 |
 | P2 | dsh / claude / codex adapter | 待做 |
 

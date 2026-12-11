@@ -80,8 +80,8 @@ func main() {
 		mockTool:  *mockTool,
 		mockTurns: *mockTurns,
 		redact:    !*noRedact,
-		maxResp:  256 << 10,
-		client:   &http.Client{Timeout: 10 * time.Minute},
+		maxResp:   256 << 10,
+		client:    &http.Client{Timeout: 10 * time.Minute},
 	}
 
 	if *upstream != "" {
@@ -150,6 +150,7 @@ func (p *pipe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if p.mock {
 		rec.Status = 200
+		fmt.Fprintf(os.Stderr, "[ctxpipe] mock request model=%s msgs=%d toolRound=%d\n", rec.Model, rec.Messages, p.toolRound)
 		if p.mockTool != "" && p.toolRound < p.mockTurns {
 			p.toolRound++
 			p.serveMockTool(w, rec)
@@ -371,6 +372,7 @@ func anthropicStream(model, text string) []string {
 
 // serveMockTool 返回 tool_call 响应，让宿主执行工具后把结果回传，实现多轮叠加。
 func (p *pipe) serveMockTool(w http.ResponseWriter, rec capture) {
+	fmt.Fprintf(os.Stderr, "[ctxpipe] serveMockTool round=%d tool=%s protocol=%s stream=%v\n", p.toolRound, p.mockTool, rec.Protocol, rec.Stream)
 	toolName := p.mockTool
 	toolArgs := fmt.Sprintf(`{"command":"echo round-%d"}`, p.toolRound)
 	toolID := fmt.Sprintf("ctxpipe-tool-%d", p.toolRound)
@@ -388,12 +390,55 @@ func (p *pipe) serveMockTool(w http.ResponseWriter, rec capture) {
 	if rec.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
-		fmt.Fprint(w, body)
+		flusher, _ := w.(http.Flusher)
+		switch rec.Protocol {
+		case "anthropic":
+			for _, ev := range anthropicToolStream(rec.Model, toolID, toolName, toolArgs) {
+				fmt.Fprint(w, ev)
+			}
+		default:
+			for _, ev := range openaiToolStream(rec.Model, toolID, toolName, toolArgs) {
+				fmt.Fprint(w, ev)
+			}
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
 		w.Write([]byte(body))
 	}
+}
+
+// openaiToolStream 生成 OpenAI SSE 分块，含 tool_calls delta。
+// omp 用 stream:true 请求时必须走 SSE 分块格式，否则 tool_calls 会被丢掉。
+func openaiToolStream(model, toolID, toolName, toolArgs string) []string {
+	var out []string
+	chunk := func(delta, finish string) string {
+		return fmt.Sprintf("data: {\"id\":\"ctxpipe-mock\",\"object\":\"chat.completion.chunk\",\"created\":%d,\"model\":%q,\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":%s}]}\n\n",
+			time.Now().Unix(), model, delta, finish)
+	}
+	out = append(out, chunk(`{"role":"assistant","content":null}`, "null"))
+	out = append(out, chunk(fmt.Sprintf(`{"tool_calls":[{"index":0,"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}]}`, toolID, toolName, toolArgs), "null"))
+	out = append(out, chunk(`{}`, `"tool_calls"`))
+	out = append(out, "data: [DONE]\n\n")
+	return out
+}
+
+// anthropicToolStream 生成 Anthropic SSE 事件，含 tool_use content block。
+func anthropicToolStream(model, toolID, toolName, toolArgs string) []string {
+	var out []string
+	ev := func(name, data string) string {
+		return "event: " + name + "\ndata: " + data + "\n\n"
+	}
+	out = append(out, ev("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_ctxpipe","type":"message","role":"assistant","model":%q,"content":[],"stop_reason":null,"usage":{"input_tokens":0,"output_tokens":0}}}`, model)))
+	out = append(out, ev("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":%q,"name":%q,"input":{}}}`, toolID, toolName)))
+	out = append(out, ev("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":%q}}`, toolArgs)))
+	out = append(out, ev("content_block_stop", `{"type":"content_block_stop","index":0}`))
+	out = append(out, ev("message_delta", `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":0}}`))
+	out = append(out, ev("message_stop", `{"type":"message_stop"}`))
+	return out
 }
 
 // flushWriter 保证 SSE 逐块吐给客户端，不被缓冲。

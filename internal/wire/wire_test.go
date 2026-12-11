@@ -47,7 +47,13 @@ func TestParseCapturesRoundTrip(t *testing.T) {
 		t.Fatalf("ParseCaptures: %v", err)
 	}
 	if len(caps) != 1 {
-		t.Fatalf("expected 1 capture, got %d: seqs=%v", len(caps), func() []int { var ss []int; for _,c := range caps{ss=append(ss,c.Seq)}; return ss }())
+		t.Fatalf("expected 1 capture, got %d: seqs=%v", len(caps), func() []int {
+			var ss []int
+			for _, c := range caps {
+				ss = append(ss, c.Seq)
+			}
+			return ss
+		}())
 	}
 
 	rep := BuildReport(caps, dir)

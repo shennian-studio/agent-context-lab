@@ -76,17 +76,17 @@ type Report struct {
 
 // Summary 是跨请求的汇总。
 type Summary struct {
-	Requests        int   `json:"requests"`
+	Requests        int      `json:"requests"`
 	Models          []string `json:"models"`
 	Protocols       []string `json:"protocols"`
-	FinalChars      int   `json:"finalChars"`
-	FinalTokens     int   `json:"finalTokens"`
-	TokensExact     bool  `json:"tokensExact"`
-	PeakTokens      int   `json:"peakTokens"`
-	HasReasoning    bool  `json:"hasReasoning"`
-	ReasoningChars  int   `json:"reasoningChars"`
-	ToolSchemaChars int   `json:"toolSchemaChars"`
-	ToolCount       int   `json:"toolCount"`
+	FinalChars      int      `json:"finalChars"`
+	FinalTokens     int      `json:"finalTokens"`
+	TokensExact     bool     `json:"tokensExact"`
+	PeakTokens      int      `json:"peakTokens"`
+	HasReasoning    bool     `json:"hasReasoning"`
+	ReasoningChars  int      `json:"reasoningChars"`
+	ToolSchemaChars int      `json:"toolSchemaChars"`
+	ToolCount       int      `json:"toolCount"`
 }
 
 // ParseCaptures 读取 ctxpipe 录制的 JSONL。
@@ -137,18 +137,18 @@ func BuildReport(captures []Capture, source string) *Report {
 			total += x.Chars
 		}
 		req := Request{
-			Seq:          c.Seq,
-			Timestamp:    c.Timestamp,
-			Model:        c.Model,
-			Protocol:     c.Protocol,
-			Stream:       c.Stream,
-			MessageCount: msgs,
-			ToolCount:    len(tools),
-			BodyBytes:    c.BodyBytes,
-			TotalChars:   total,
-			Components:   comp,
-			Tools:        tools,
-			HasReasoning: hasReasoning,
+			Seq:           c.Seq,
+			Timestamp:     c.Timestamp,
+			Model:         c.Model,
+			Protocol:      c.Protocol,
+			Stream:        c.Stream,
+			MessageCount:  msgs,
+			ToolCount:     len(tools),
+			BodyBytes:     c.BodyBytes,
+			TotalChars:    total,
+			Components:    comp,
+			Tools:         tools,
+			HasReasoning:  hasReasoning,
 			DeltaFromPrev: total - prevChars,
 		}
 		prevChars = total
@@ -413,7 +413,6 @@ func textOf(v any) string {
 		return ""
 	}
 }
-
 
 func str(v any) string {
 	if s, ok := v.(string); ok {
