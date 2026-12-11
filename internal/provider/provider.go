@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pkoukk/tiktoken-go"
+	"github.com/chentianxiong123/agent-context-lab/internal/tokenizer"
 )
 
 // Model 是 mock 服务对外声明的一个模型。
@@ -67,98 +67,36 @@ func New(opts Options) *Provider {
 
 // ---------------------------------------------------------------- 分词
 
-// 分词器按需加载，失败时降级为字符估算（不静默——调用方能拿到 exact 标记）。
-var (
-	encOnce sync.Once
-	enc     *tiktoken.Tiktoken
-	encOK   bool
-)
-
-func encoder() (*tiktoken.Tiktoken, bool) {
-	encOnce.Do(func() {
-		e, err := tiktoken.GetEncoding("cl100k_base")
-		if err != nil {
-			return
-		}
-		enc = e
-		encOK = true
-	})
-	return enc, encOK
-}
-
 // countTokens 返回文本的 token 数。第二个返回值表示是否是真分词结果。
 func countTokens(s string) (int, bool) {
-	e, ok := encoder()
-	if !ok {
-		// 降级：按 4 字符 ≈ 1 token 的经验值。只在分词器不可用时发生。
-		return len(s)/4 + 1, false
-	}
-	return len(e.Encode(s, nil, nil)), true
+	return tokenizer.Count(s)
 }
 
-// Chat 模板的每条消息固定开销（OpenAI cookbook 的经验值）。
-const (
-	tokensPerMessage = 3
-	tokensPerName    = 1
-	assistantPriming = 3
-)
-
-// PromptTokens 按 OpenAI 的 chat 模板规则计算请求的 prompt token 数：
-// 每条消息 3 token 固定开销 + 内容分词 + 名字 1 token，加上 assistant priming；
-// 工具定义整段计入。
+// PromptTokens 按 OpenAI 的 chat 模板规则计算请求的 prompt token 数。
 //
-// exact 为 false 表示分词器不可用、用了字符估算。
+// 委托 internal/tokenizer —— 与分析器 wire 同一套口径，因此
+// 「成分 token 之和 == 上游报的 prompt_tokens」是可验证的不变量。
 func PromptTokens(body []byte) (int, bool) {
 	var req chatRequest
 	if json.Unmarshal(body, &req) != nil {
 		return 0, false
 	}
-	total := 0
-	exact := true
+	msgs := make([]tokenizer.Message, 0, len(req.Messages))
 	for _, m := range req.Messages {
-		total += tokensPerMessage
-		for _, part := range m.ContentParts() {
-			n, ok := countTokens(part)
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
-		if m.Name != "" {
-			total += tokensPerName
-			n, ok := countTokens(m.Name)
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
-		if len(m.ToolCalls) > 0 {
-			b, _ := json.Marshal(m.ToolCalls)
-			n, ok := countTokens(string(b))
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
-		if m.ToolCallID != "" {
-			n, ok := countTokens(m.ToolCallID)
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
+		msgs = append(msgs, tokenizer.Message{
+			Role:       m.Role,
+			Content:    m.contentText(),
+			Name:       m.Name,
+			ToolCallID: m.ToolCallID,
+			ToolCalls:  m.ToolCalls,
+		})
 	}
-	total += assistantPriming
-
+	toolsJSON := ""
 	if len(req.Tools) > 0 {
 		b, _ := json.Marshal(req.Tools)
-		n, ok := countTokens(string(b))
-		if !ok {
-			exact = false
-		}
-		total += n
+		toolsJSON = string(b)
 	}
-	return total, exact
+	return tokenizer.PromptTokens(msgs, toolsJSON)
 }
 
 // ---------------------------------------------------------------- 请求模型
@@ -181,30 +119,16 @@ type chatMessage struct {
 	ToolCalls  json.RawMessage `json:"tool_calls"`
 }
 
-// ContentParts 把 content 拆成可分词的文本片段。
-// content 可以是字符串，也可以是 OpenAI 的多模态数组。
-func (m chatMessage) ContentParts() []string {
+// contentText 提取消息的可分词文本。口径与 wire 分析器共用 tokenizer.ContentText。
+func (m chatMessage) contentText() string {
 	if len(m.Content) == 0 {
-		return nil
+		return ""
 	}
-	var s string
-	if json.Unmarshal(m.Content, &s) == nil {
-		return []string{s}
+	var v any
+	if json.Unmarshal(m.Content, &v) != nil {
+		return ""
 	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(m.Content, &parts) == nil {
-		var out []string
-		for _, p := range parts {
-			if p.Text != "" {
-				out = append(out, p.Text)
-			}
-		}
-		return out
-	}
-	return nil
+	return tokenizer.ContentText(v)
 }
 
 type usage struct {

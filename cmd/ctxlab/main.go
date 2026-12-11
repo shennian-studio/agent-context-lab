@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/chentianxiong123/agent-context-lab/internal/web"
 	"github.com/chentianxiong123/agent-context-lab/internal/wire"
 )
 
@@ -29,6 +30,8 @@ func main() {
 	switch os.Args[1] {
 	case "wire":
 		runWire(os.Args[2:])
+	case "web":
+		runWeb(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -43,12 +46,15 @@ func usage() {
 
 用法:
   ctxlab wire <capture.jsonl...> [--json <out.json>]
+  ctxlab web  <capture.jsonl...> [--out <out.html>]
 
 子命令:
   wire    解析 ctxpipe 录下的线上请求体 —— 真值，无需重建
+  web     生成自包含的 HTML 面板（数据、样式、脚本全内嵌，浏览器直接打开）
 
 选项:
   --json <路径>   同时输出 JSON（供 Web 面板消费）
+  --out  <路径>   HTML 输出路径（默认 stdout）
 
 只读工具：不会写入或修改任何宿主状态。
 `)
@@ -113,6 +119,66 @@ func runWire(args []string) {
 	}
 }
 
+// runWeb 生成自包含的 HTML 面板。
+//
+// 单文件产出：数据、样式、脚本全内嵌，浏览器直接打开即可，不需要服务器。
+func runWeb(args []string) {
+	fs := flag.NewFlagSet("web", flag.ExitOnError)
+	out := fs.String("out", "", "HTML 输出路径（默认 stdout）")
+
+	var files, flags []string
+	// 显式索引循环：需要在循环体内推进 i，range 版本每次迭代会重置 i。
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+			if a == "--out" && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+		} else {
+			files = append(files, a)
+		}
+	}
+	_ = fs.Parse(flags)
+
+	if len(files) == 0 {
+		files = discoverCaptures()
+	}
+	if len(files) == 0 {
+		fmt.Fprintln(os.Stderr, "没有可分析的录制文件。用法：ctxlab web <capture.jsonl>")
+		os.Exit(2)
+	}
+
+	var all []wire.Capture
+	for _, f := range files {
+		cs, err := wire.ParseCaptures(f)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "读取 %s 失败: %v\n", f, err)
+			os.Exit(1)
+		}
+		all = append(all, cs...)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].Seq < all[j].Seq })
+
+	rep := wire.BuildReport(all, strings.Join(files, ", "))
+	html, err := web.Render(rep)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "生成面板失败: %v\n", err)
+		os.Exit(1)
+	}
+
+	if *out == "" {
+		os.Stdout.Write(html)
+		return
+	}
+	if err := os.WriteFile(*out, html, 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "写 HTML 失败: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("HTML 面板已写入 %s\n", *out)
+}
+
 func discoverCaptures() []string {
 	var out []string
 	for _, root := range []string{os.Getenv("HOME") + "/.ctxlab/captures", "/root/.ctxlab/captures"} {
@@ -151,7 +217,7 @@ func renderWire(rep *wire.Report) {
 	fmt.Printf("  消息 %d 条，工具 %d 个，thinking 块 %s\n\n",
 		last.MessageCount, last.ToolCount, yesNo(last.HasReasoning))
 
-	fmt.Printf("  %-18s %8s %12s %10s\n", "成分", "条目", "字符", "占比")
+	fmt.Printf("  %-18s %8s %12s %10s %10s\n", "成分", "条目", "字符", "字符占比", "token")
 	var total int
 	for _, c := range last.Components {
 		total += c.Chars
@@ -161,13 +227,29 @@ func renderWire(rep *wire.Report) {
 		if total > 0 {
 			pct = float64(c.Chars) / float64(total) * 100
 		}
-		fmt.Printf("  %-18s %8d %12d %9.1f%%\n", c.Kind, c.Count, c.Chars, pct)
+		fmt.Printf("  %-18s %8d %12d %9.1f%% %10d\n", c.Kind, c.Count, c.Chars, pct, c.Tokens)
+	}
+
+	fmt.Printf("\n  分词器 %s\n", rep.Tokenizer)
+	fmt.Printf("  内容口径合计 %d token   消息模板口径 %d token   模板开销 %d\n",
+		last.ComponentTokens, last.LayoutTokens, last.LayoutTokens-last.ComponentTokens)
+	if last.TokensExact {
+		fmt.Printf("  上游自记 prompt token %d —— 与复算%s\n",
+			last.PromptTokens, agreeText(last.LayoutTokens, last.PromptTokens))
 	}
 
 	if len(last.Tools) > 0 {
 		fmt.Printf("\n【实际发出去的工具定义】\n")
 		for _, t := range last.Tools {
 			fmt.Printf("  %-16s desc=%6d  schema=%7d  合计=%7d\n", t.Name, t.Description, t.Params, t.Total)
+		}
+	}
+
+	if len(rep.Summary.ToolUsage) > 0 {
+		fmt.Printf("\n【工具调用统计（跨请求）】\n")
+		fmt.Printf("  %-16s %8s %14s %12s\n", "工具", "次数", "参数字符", "参数token")
+		for _, u := range rep.Summary.ToolUsage {
+			fmt.Printf("  %-16s %8d %14d %12d\n", u.Tool, u.Calls, u.ArgsChars, u.ArgsTokens)
 		}
 	}
 
@@ -189,4 +271,16 @@ func yesNo(b bool) string {
 		return "有"
 	}
 	return "无"
+}
+
+// agreeText 说明复算结果与上游自记是否一致。
+func agreeText(ours, upstream int) string {
+	if ours == upstream {
+		return "完全一致"
+	}
+	diff := ours - upstream
+	if diff > 0 {
+		return fmt.Sprintf("差 %d token（%+.2f%%）", diff, float64(diff)/float64(upstream)*100)
+	}
+	return fmt.Sprintf("差 %d token（%+.2f%%）", diff, float64(diff)/float64(upstream)*100)
 }

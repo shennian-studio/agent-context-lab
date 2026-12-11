@@ -170,3 +170,36 @@ rc=$?
 echo ""
 echo "──────── ctxlab wire ────────"
 ./ctxlab wire "$LATEST" | sed -n '1,30p'
+
+# 7. 验证 Web 面板能生成且结构完整
+echo ""
+echo "──────── ctxlab web ────────"
+PANEL="$(mktemp -t ctxlab-panel-XXXXXX.html)"
+./ctxlab web "$LATEST" --out "$PANEL" >/dev/null || fail "ctxlab web failed"
+python3 - "$PANEL" <<'PY'
+import sys, re
+html = open(sys.argv[1]).read()
+checks = [
+    ("DOCTYPE", "<!DOCTYPE html>" in html),
+    ("概览卡片", 'id="cards"' in html),
+    ("组成视图", 'id="panel-composition"' in html),
+    ("演进视图", 'id="panel-evolution"' in html),
+    ("消息视图", 'id="panel-messages"' in html),
+    ("工具视图", 'id="panel-tools"' in html),
+    ("数据内嵌", "const REPORT =" in html),
+    ("无外部依赖", "<script src=" not in html and "fetch(" not in html),
+    ("无未替换模板", "{{" not in html),
+]
+bad = [n for n, ok in checks if not ok]
+if bad:
+    sys.exit("FAIL: 面板结构缺失: " + ", ".join(bad))
+for tag in ("table", "tbody", "thead", "tr", "svg", "div"):
+    o = len(re.findall(r"<%s[\s>]" % tag, html))
+    c = len(re.findall(r"</%s>" % tag, html))
+    if o != c:
+        sys.exit(f"FAIL: 标签 <{tag}> 不配平 ({o} open, {c} close)")
+print(f"OK  面板 {len(html)} 字节，结构完整")
+PY
+rc=$?
+rm -f "$PANEL"
+[ $rc -eq 0 ] || exit $rc

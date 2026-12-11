@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/chentianxiong123/agent-context-lab/internal/provider"
+	"github.com/chentianxiong123/agent-context-lab/internal/redact"
 )
 
 type capture struct {
@@ -152,7 +153,7 @@ func (p *pipe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	recBody := body
 	if p.redact {
-		recBody = redactKeys(body)
+		recBody = redact.Body(body)
 	}
 	if json.Valid(recBody) {
 		rec.Request = json.RawMessage(recBody)
@@ -314,46 +315,6 @@ func inspect(body []byte) (protocol, model string, stream bool, nMsg, nTools int
 }
 
 // 密钥形态字段打码：值不落盘，只留字段名与长度。
-var secretKeys = map[string]bool{
-	"api_key": true, "apikey": true, "key": true, "token": true,
-	"access_token": true, "refresh_token": true, "password": true,
-	"secret": true, "authorization": true, "auth": true,
-}
-
-func redactKeys(body []byte) []byte {
-	var v any
-	if json.Unmarshal(body, &v) != nil {
-		return body
-	}
-	redactValue(v)
-	out, err := json.Marshal(v)
-	if err != nil {
-		return body
-	}
-	return out
-}
-
-func redactValue(v any) {
-	switch t := v.(type) {
-	case map[string]any:
-		for k, val := range t {
-			if secretKeys[strings.ToLower(k)] {
-				if s, ok := val.(string); ok {
-					t[k] = fmt.Sprintf("<redacted:%d>", len(s))
-				} else {
-					t[k] = "<redacted>"
-				}
-				continue
-			}
-			redactValue(val)
-		}
-	case []any:
-		for _, e := range t {
-			redactValue(e)
-		}
-	}
-}
-
 // flushWriter 保证 SSE 逐块吐给客户端，不被缓冲。
 type flushWriter struct {
 	w io.Writer

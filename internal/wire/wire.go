@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/chentianxiong123/agent-context-lab/internal/tokenizer"
 )
 
 // Capture 是 ctxpipe 落盘的一条录制记录。
@@ -31,11 +33,14 @@ type Capture struct {
 }
 
 // Component 是上下文的一个成分，按线上请求体逐段切分。
+//
+// Tokens 用 cl100k_base 精确分词得出——不是「字符 × 系数」的折算。
 type Component struct {
-	Kind  string `json:"kind"`
-	Count int    `json:"count"`
-	Chars int    `json:"chars"`
-	Exact bool   `json:"exact"`
+	Kind   string `json:"kind"`
+	Count  int    `json:"count"`
+	Chars  int    `json:"chars"`
+	Tokens int    `json:"tokens"`
+	Exact  bool   `json:"exact"`
 }
 
 // ToolSchema 是实际发出去的工具定义。
@@ -48,44 +53,51 @@ type ToolSchema struct {
 
 // Request 是一次请求的上下文构成。
 type Request struct {
-	Seq           int          `json:"seq"`
-	Timestamp     string       `json:"timestamp"`
-	Model         string       `json:"model"`
-	Protocol      string       `json:"protocol"`
-	Stream        bool         `json:"stream"`
-	MessageCount  int          `json:"messageCount"`
-	ToolCount     int          `json:"toolCount"`
-	BodyBytes     int          `json:"bodyBytes"`
-	TotalChars    int          `json:"totalChars"`
-	PromptTokens  int          `json:"promptTokens"`
-	TokensExact   bool         `json:"tokensExact"`
-	HasReasoning  bool         `json:"hasReasoning"`
-	Components    []Component  `json:"components"`
-	Tools         []ToolSchema `json:"tools"`
-	DeltaFromPrev int          `json:"deltaFromPrev"`
+	Seq             int             `json:"seq"`
+	Timestamp       string          `json:"timestamp"`
+	Model           string          `json:"model"`
+	Protocol        string          `json:"protocol"`
+	Stream          bool            `json:"stream"`
+	MessageCount    int             `json:"messageCount"`
+	ToolCount       int             `json:"toolCount"`
+	BodyBytes       int             `json:"bodyBytes"`
+	TotalChars      int             `json:"totalChars"`
+	PromptTokens    int             `json:"promptTokens"`
+	TokensExact     bool            `json:"tokensExact"`
+	HasReasoning    bool            `json:"hasReasoning"`
+	Components      []Component     `json:"components"`
+	ComponentTokens int             `json:"componentTokens"`
+	LayoutTokens    int             `json:"layoutTokens"`
+	Tools           []ToolSchema    `json:"tools"`
+	Messages        []MessageDetail `json:"messages"`
+	ToolCalls       []ToolEvent     `json:"toolCalls"`
+	DeltaFromPrev   int             `json:"deltaFromPrev"`
 }
 
 // Report 是一次录制会话的汇总。
 type Report struct {
 	Source      string    `json:"source"`
 	GeneratedAt string    `json:"generatedAt"`
+	Tokenizer   string    `json:"tokenizer"`
 	Requests    []Request `json:"requests"`
 	Summary     Summary   `json:"summary"`
 }
 
 // Summary 是跨请求的汇总。
 type Summary struct {
-	Requests        int      `json:"requests"`
-	Models          []string `json:"models"`
-	Protocols       []string `json:"protocols"`
-	FinalChars      int      `json:"finalChars"`
-	FinalTokens     int      `json:"finalTokens"`
-	TokensExact     bool     `json:"tokensExact"`
-	PeakTokens      int      `json:"peakTokens"`
-	HasReasoning    bool     `json:"hasReasoning"`
-	ReasoningChars  int      `json:"reasoningChars"`
-	ToolSchemaChars int      `json:"toolSchemaChars"`
-	ToolCount       int      `json:"toolCount"`
+	Requests        int         `json:"requests"`
+	Models          []string    `json:"models"`
+	Protocols       []string    `json:"protocols"`
+	FinalChars      int         `json:"finalChars"`
+	FinalTokens     int         `json:"finalTokens"`
+	TokensExact     bool        `json:"tokensExact"`
+	PeakTokens      int         `json:"peakTokens"`
+	HasReasoning    bool        `json:"hasReasoning"`
+	ReasoningChars  int         `json:"reasoningChars"`
+	ToolSchemaChars int         `json:"toolSchemaChars"`
+	ToolCount       int         `json:"toolCount"`
+	TotalTokens     int         `json:"totalTokens"`
+	ToolUsage       []ToolUsage `json:"toolUsage"`
 }
 
 // ParseCaptures 读取 ctxpipe 录制的 JSONL。
@@ -121,9 +133,11 @@ func BuildReport(captures []Capture, source string) *Report {
 	r := &Report{
 		Source:      source,
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		Tokenizer:   tokenizer.Name,
 	}
 	models := map[string]bool{}
 	protocols := map[string]bool{}
+	var allEvents []ToolEvent
 	prevChars := 0
 
 	for _, c := range captures {
@@ -132,9 +146,12 @@ func BuildReport(captures []Capture, source string) *Report {
 		}
 		comp, tools, msgs, hasReasoning := analyze(c)
 		total := 0
+		compTokens := 0
 		for _, x := range comp {
 			total += x.Chars
+			compTokens += x.Tokens
 		}
+		details, events := buildDetails(c)
 		req := Request{
 			Seq:           c.Seq,
 			Timestamp:     c.Timestamp,
@@ -147,6 +164,8 @@ func BuildReport(captures []Capture, source string) *Report {
 			TotalChars:    total,
 			Components:    comp,
 			Tools:         tools,
+			Messages:      details,
+			ToolCalls:     events,
 			HasReasoning:  hasReasoning,
 			DeltaFromPrev: total - prevChars,
 		}
@@ -157,7 +176,15 @@ func BuildReport(captures []Capture, source string) *Report {
 			req.PromptTokens = pt
 			req.TokensExact = true
 		}
+		// 两套 token 口径：
+		//   ComponentTokens —— 内容口径：各成分内容相加，回答「上下文里装了什么」
+		//   LayoutTokens    —— 消息模板口径：每条消息固定开销 + 完整 tool_calls
+		//                      JSON，与 OpenAI 计费口径一致
+		// 两者之差是模板开销（每条消息 3 token + tool_calls 包装结构）。
+		req.ComponentTokens = compTokens
+		req.LayoutTokens = layoutTokensOf(c)
 
+		allEvents = append(allEvents, events...)
 		models[c.Model] = true
 		protocols[c.Protocol] = true
 		r.Requests = append(r.Requests, req)
@@ -180,6 +207,10 @@ func BuildReport(captures []Capture, source string) *Report {
 		r.Summary.TokensExact = last.TokensExact
 		r.Summary.HasReasoning = last.HasReasoning
 		r.Summary.ToolCount = last.ToolCount
+		r.Summary.ToolUsage = summarizeTools(allEvents)
+		for _, q := range r.Requests {
+			r.Summary.TotalTokens += q.ComponentTokens
+		}
 		for _, x := range last.Components {
 			switch x.Kind {
 			case "reasoning":
@@ -205,30 +236,30 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 	}
 	acc := newAcc()
 	tools := parseTools(body)
-	acc.add("tool_def", toolsTotal(tools))
+	acc.addText("tool_def", toolsJSONOf(c))
 
 	msgs, _ := body["messages"].([]any)
 	if c.Protocol == "anthropic" {
 		if sys, ok := body["system"]; ok {
-			acc.add("system_prompt", len(textOf(sys)))
+			acc.addText("system_prompt", textOf(sys))
 		}
 		for _, m := range msgs {
 			mm, _ := m.(map[string]any)
 			role, _ := mm["role"].(string)
 			switch role {
 			case "user":
-				acc.add("user", contentText(mm["content"]))
+				acc.addText("user", contentString(mm["content"]))
 			case "assistant":
 				for _, blk := range blocks(mm["content"]) {
 					switch blk["type"] {
 					case "text":
-						acc.add("assistant", len(str(blk["text"])))
+						acc.addText("assistant", str(blk["text"]))
 					case "thinking":
-						acc.add("reasoning", len(str(blk["thinking"])))
+						acc.addText("reasoning", str(blk["thinking"]))
 					case "tool_use":
-						acc.add("tool_call", len(mustJSON(blk["input"])))
+						acc.addText("tool_call", mustJSON(blk["input"]))
 					default:
-						acc.add("assistant", len(mustJSON(blk)))
+						acc.addText("assistant", mustJSON(blk))
 					}
 				}
 			}
@@ -239,29 +270,29 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 			role, _ := mm["role"].(string)
 			switch role {
 			case "system":
-				acc.add("system_prompt", contentText(mm["content"]))
+				acc.addText("system_prompt", contentString(mm["content"]))
 			case "developer":
-				acc.add("developer", contentText(mm["content"]))
+				acc.addText("developer", contentString(mm["content"]))
 			case "user":
-				acc.add("user", contentText(mm["content"]))
+				acc.addText("user", contentString(mm["content"]))
 			case "assistant":
 				if s, ok := mm["content"].(string); ok && s != "" {
-					acc.add("assistant", len(s))
+					acc.addText("assistant", s)
 				}
 				for _, blk := range blocks(mm["content"]) {
 					switch blk["type"] {
 					case "text":
-						acc.add("assistant", len(str(blk["text"])))
+						acc.addText("assistant", str(blk["text"]))
 					case "thinking", "reasoning":
-						acc.add("reasoning", len(str(blk["thinking"]))+len(str(blk["text"])))
+						acc.addText("reasoning", str(blk["thinking"])+str(blk["text"]))
 					}
 				}
 				// 部分 provider 把推理放在顶层 reasoning_content
 				if s, ok := mm["reasoning_content"].(string); ok && s != "" {
-					acc.add("reasoning", len(s))
+					acc.addText("reasoning", s)
 				}
 				if s, ok := mm["reasoning"].(string); ok && s != "" {
-					acc.add("reasoning", len(s))
+					acc.addText("reasoning", s)
 				}
 				if tcs, ok := mm["tool_calls"].([]any); ok {
 					for _, t := range tcs {
@@ -269,11 +300,11 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 						fn, _ := tm["function"].(map[string]any)
 						args, _ := fn["arguments"].(string)
 						name, _ := fn["name"].(string)
-						acc.add("tool_call", len(args)+len(name))
+						acc.addText("tool_call", args+name)
 					}
 				}
 			case "tool":
-				acc.add("tool_result", contentText(mm["content"]))
+				acc.addText("tool_result", contentString(mm["content"]))
 			}
 		}
 	}
@@ -283,11 +314,17 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 }
 
 type acc struct {
-	chars map[string]int
-	count map[string]int
+	chars  map[string]int
+	tokens map[string]int
+	count  map[string]int
+	exact  bool
 }
 
-func newAcc() *acc { return &acc{chars: map[string]int{}, count: map[string]int{}} }
+func newAcc() *acc {
+	return &acc{chars: map[string]int{}, tokens: map[string]int{}, count: map[string]int{}, exact: true}
+}
+
+// add 记录一段内容：字符数与精确分词后的 token 数。
 func (a *acc) add(kind string, n int) {
 	if n <= 0 {
 		return
@@ -296,12 +333,25 @@ func (a *acc) add(kind string, n int) {
 	a.count[kind]++
 }
 
+// addText 记录一段文本，同时累加 token 数。
+func (a *acc) addText(kind, text string) {
+	if text == "" {
+		return
+	}
+	t, ok := tokenizer.Count(text)
+	if !ok {
+		a.exact = false
+	}
+	a.add(kind, len(text))
+	a.tokens[kind] += t
+}
+
 func (a *acc) list() []Component {
 	order := []string{"system_prompt", "tool_def", "developer", "user", "assistant", "reasoning", "tool_call", "tool_result", "summary"}
 	out := []Component{}
 	for _, k := range order {
 		if a.count[k] > 0 {
-			out = append(out, Component{Kind: k, Count: a.count[k], Chars: a.chars[k]})
+			out = append(out, Component{Kind: k, Count: a.count[k], Chars: a.chars[k], Tokens: a.tokens[k], Exact: a.exact})
 		}
 	}
 	// 未登记的类别不丢
@@ -317,7 +367,7 @@ func (a *acc) list() []Component {
 	}
 	sort.Strings(rest)
 	for _, k := range rest {
-		out = append(out, Component{Kind: k, Count: a.count[k], Chars: a.chars[k]})
+		out = append(out, Component{Kind: k, Count: a.count[k], Chars: a.chars[k], Tokens: a.tokens[k], Exact: a.exact})
 	}
 	return out
 }
@@ -391,6 +441,14 @@ func contentText(v any) int {
 	default:
 		return len(mustJSON(v))
 	}
+}
+
+// contentString 取消息内容文本，供分词与预览使用。
+//
+// 口径与 mock 供应商共用 tokenizer.ContentText —— 两边算法必须一致，
+// 否则「上游记账 == 分析器复算」这条不变量就断了。
+func contentString(v any) string {
+	return tokenizer.ContentText(v)
 }
 
 func textOf(v any) string {

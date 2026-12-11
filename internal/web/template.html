@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>上下文报告 · {{.Report.Source}}</title>
+<style>
+  :root {
+    --fg: #1a1a1a;
+    --muted: #6b6b6b;
+    --border: #d8d8d8;
+    --surface: #f6f6f6;
+    --accent: #2563eb;
+    --success: #15803d;
+    --warning: #b45309;
+    --error: #b91c1c;
+    --c1: #2563eb;
+    --c2: #15803d;
+    --c3: #b45309;
+    --c4: #7c3aed;
+    --c5: #0891b2;
+    --c6: #be185d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #e8e8e8;
+      --muted: #9a9a9a;
+      --border: #333;
+      --surface: #1c1c1c;
+      --accent: #60a5fa;
+      --success: #4ade80;
+      --warning: #fbbf24;
+      --error: #f87171;
+      --c1: #60a5fa;
+      --c2: #4ade80;
+      --c3: #fbbf24;
+      --c4: #a78bfa;
+      --c5: #22d3ee;
+      --c6: #f472b6;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 24px;
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    color: var(--fg);
+    max-width: 1200px;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 32px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
+  .sub code { font-size: 12px; }
+  .cards { display: flex; flex-wrap: wrap; gap: 12px; }
+  .card {
+    flex: 1 1 150px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  .card .label { color: var(--muted); font-size: 12px; }
+  .card .value { font-size: 22px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .card .note { color: var(--muted); font-size: 11px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tbody tr:last-child td { border-bottom: none; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; vertical-align: baseline; }
+  .bar { display: flex; height: 26px; border-radius: 5px; overflow: hidden; border: 1px solid var(--border); }
+  .bar > span { display: block; height: 100%; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 13px; }
+  .legend span.k { color: var(--muted); }
+  .turns { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+  .turns button {
+    font: inherit; font-size: 13px; padding: 5px 13px; cursor: pointer;
+    border: 1px solid var(--border); border-radius: 6px;
+    background: transparent; color: var(--fg);
+  }
+  .turns button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .msg { border-left: 2px solid var(--border); padding: 6px 0 6px 12px; margin-bottom: 8px; }
+  .msg .head { display: flex; gap: 10px; align-items: baseline; font-size: 12px; }
+  .msg .role { font-weight: 600; }
+  .msg .kind { color: var(--muted); }
+  .msg .size { color: var(--muted); margin-left: auto; font-variant-numeric: tabular-nums; }
+  .msg .preview {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; white-space: pre-wrap; word-break: break-word;
+    margin-top: 3px; color: var(--fg);
+  }
+  .muted { color: var(--muted); }
+  .ok { color: var(--success); }
+  .warn { color: var(--warning); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+  .tabs button {
+    font: inherit; padding: 8px 16px; cursor: pointer; border: none;
+    border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
+  }
+  .tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+</style>
+</head>
+<body>
+
+<h1>上下文报告 · 线格式（真值）</h1>
+<div class="sub">
+  来源 <code>{{.Report.Source}}</code> ·
+  生成于 {{.Report.GeneratedAt}} ·
+  分词器 <code>{{.Report.Tokenizer}}</code>
+</div>
+
+<div class="cards" id="cards"></div>
+
+<div class="tabs" id="tabs">
+  <button data-tab="composition" aria-selected="true">组成</button>
+  <button data-tab="evolution" aria-selected="false">演进</button>
+  <button data-tab="messages" aria-selected="false">消息</button>
+  <button data-tab="tools" aria-selected="false">工具</button>
+</div>
+
+<div class="panel active" id="panel-composition"></div>
+<div class="panel" id="panel-evolution"></div>
+<div class="panel" id="panel-messages"></div>
+<div class="panel" id="panel-tools"></div>
+
+<script>
+const REPORT = {{.Data}};
+const COLORS = ['var(--c1)','var(--c2)','var(--c3)','var(--c4)','var(--c5)','var(--c6)'];
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&','<':'<','>':'>','"':'"'}[c]));
+const num = n => (n ?? 0).toLocaleString('en-US');
+const pct = (p, t) => t ? (p / t * 100).toFixed(1) + '%' : '0.0%';
+const lastReq = REPORT.requests[REPORT.requests.length - 1];
+
+// ---------- 概览卡片 ----------
+function renderCards() {
+  const s = REPORT.summary;
+  const agree = lastReq.tokensExact && lastReq.layoutTokens === lastReq.promptTokens;
+  const cards = [
+    ['请求', num(s.requests), s.models.join(', ') + ' · ' + s.protocols.join(', ')],
+    ['末次 prompt token', num(s.finalTokens), s.tokensExact ? '上游自记，精确' : '上游未返回 usage'],
+    ['峰值 prompt token', num(s.peakTokens), '跨全部请求'],
+    ['工具定义', num(s.toolCount), num(s.toolSchemaChars) + ' 字符'],
+    ['内容口径合计', num(lastReq.componentTokens), '各成分内容相加'],
+    ['模板开销', num(lastReq.layoutTokens - lastReq.componentTokens), '消息固定开销 + tool_calls 包装'],
+  ];
+  document.getElementById('cards').innerHTML = cards.map(([l, v, n]) =>
+    `<div class="card"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`
+  ).join('') + (agree ? '' :
+    `<div class="card"><div class="label">上游 vs 复算</div><div class="value warn">${num(lastReq.layoutTokens - lastReq.promptTokens)}</div><div class="note warn">token 差额</div></div>`);
+}
+
+// ---------- 组成 ----------
+function renderComposition() {
+  const comps = lastReq.components;
+  const totalChars = comps.reduce((a, c) => a + c.chars, 0);
+  const totalTokens = comps.reduce((a, c) => a + c.tokens, 0);
+  let bar = comps.map((c, i) =>
+    `<span style="width:${pct(c.chars, totalChars)};background:${COLORS[i % COLORS.length]}" title="${esc(c.kind)} ${pct(c.chars, totalChars)}"></span>`
+  ).join('');
+
+  const legend = comps.map((c, i) =>
+    `<span><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${esc(c.kind)} <span class="muted">${pct(c.chars, totalChars)}</span></span>`
+  ).join('');
+
+  const rows = comps.map((c, i) =>
+    `<tr><td><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${esc(c.kind)}</td>
+     <td>${num(c.count)}</td><td>${num(c.chars)}</td><td>${pct(c.chars, totalChars)}</td>
+     <td>${num(c.tokens)}</td><td>${pct(c.tokens, totalTokens)}</td></tr>`).join('');
+
+  document.getElementById('panel-composition').innerHTML = `
+    <div class="bar">${bar}</div>
+    <div class="legend">${legend}</div>
+    <table style="margin-top:18px">
+      <thead><tr><th>成分</th><th>条目</th><th>字符</th><th>字符占比</th><th>token</th><th>token 占比</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="sub" style="margin-top:12px">
+      token 由 ${esc(REPORT.tokenizer)} 精确分词得出，不是字符折算。
+      上游自记 prompt token ${num(lastReq.promptTokens)}，复算 ${num(lastReq.layoutTokens)}。
+    </p>`;
+}
+
+// ---------- 演进 ----------
+function renderEvolution() {
+  const rs = REPORT.requests;
+  const max = Math.max(...rs.map(r => r.promptTokens || r.componentTokens || 0), 1);
+  const W = 1000, H = 260, PADL = 64, PADB = 34, PADT = 14;
+  const innerW = W - PADL - 12, innerH = H - PADT - PADB;
+  const bw = innerW / rs.length;
+
+  let bars = '', xlabels = '', grid = '';
+  for (let g = 0; g <= 4; g++) {
+    const y = PADT + innerH - (innerH * g / 4);
+    const v = Math.round(max * g / 4);
+    grid += `<line x1="${PADL}" y1="${y}" x2="${W - 12}" y2="${y}" stroke="var(--border)" stroke-width="1"/>`;
+    grid += `<text x="${PADL - 8}" y="${y + 4}" text-anchor="end" font-size="12" fill="var(--muted)">${num(v)}</text>`;
+  }
+  rs.forEach((r, i) => {
+    const v = r.promptTokens || r.componentTokens || 0;
+    const h = Math.max(innerH * v / max, 1);
+    const x = PADL + i * bw + bw * 0.2, w = bw * 0.6;
+    const y = PADT + innerH - h;
+    const exact = r.tokensExact ? '' : ' stroke="var(--warning)" stroke-dasharray="3 2"';
+    bars += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="var(--c1)"${exact} rx="2"><title>#${r.seq} ${num(v)} token</title></rect>`;
+    bars += `<text x="${x + w / 2}" y="${y - 5}" text-anchor="middle" font-size="11" fill="var(--muted)">${num(v)}</text>`;
+    xlabels += `<text x="${x + w / 2}" y="${H - 12}" text-anchor="middle" font-size="11" fill="var(--muted)">#${r.seq}</text>`;
+  });
+
+  const rows = rs.map(r => `<tr><td>#${r.seq}</td><td>${num(r.messageCount)}</td><td>${num(r.totalChars)}</td>
+    <td>${r.deltaFromPrev >= 0 ? '+' : ''}${num(r.deltaFromPrev)}</td>
+    <td>${r.promptTokens ? num(r.promptTokens) : '<span class="muted">未计</span>'}</td>
+    <td>${num(r.componentTokens)}</td><td>${num(r.layoutTokens)}</td></tr>`).join('');
+
+  document.getElementById('panel-evolution').innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:300px">${grid}${bars}${xlabels}</svg>
+    <table style="margin-top:16px">
+      <thead><tr><th>轮次</th><th>消息</th><th>字符</th><th>字符增量</th><th>上游 token</th><th>内容口径</th><th>模板口径</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+// ---------- 消息 ----------
+let curTurn = REPORT.requests.length - 1;
+function renderMessages() {
+  const rs = REPORT.requests;
+  const turns = rs.map((r, i) =>
+    `<button data-i="${i}" aria-pressed="${i === curTurn}">#${r.seq} · ${num(r.promptTokens || r.componentTokens)} tok</button>`).join('');
+
+  const r = rs[curTurn];
+  const msgs = (r.messages || []).map(m => {
+    const kindLabel = { text: '文本', reasoning: '推理', tool_call: '工具调用', tool_result: '工具结果' }[m.kind] || m.kind;
+    const tool = m.toolName ? ` · ${esc(m.toolName)}` : '';
+    const preview = m.preview ? `<div class="preview">${esc(m.preview)}${m.truncated ? '…' : ''}</div>` : '';
+    return `<div class="msg"><div class="head">
+        <span class="role">${esc(m.role)}</span>
+        <span class="kind">${esc(kindLabel)}${tool}</span>
+        <span class="size">${num(m.chars)} 字符 · ${num(m.tokens)} token</span>
+      </div>${preview}</div>`;
+  }).join('');
+
+  document.getElementById('panel-messages').innerHTML = `
+    <div class="turns">${turns}</div>
+    <p class="sub">第 ${r.seq} 轮请求 · ${num(r.messageCount)} 条消息 · ${num(r.totalChars)} 字符 · ${num(r.promptTokens || r.componentTokens)} token</p>
+    ${msgs || '<p class="muted">这一轮没有消息明细</p>'}`;
+
+  document.querySelectorAll('.turns button').forEach(b => {
+    b.onclick = () => { curTurn = +b.dataset.i; renderMessages(); };
+  });
+}
+
+// ---------- 工具 ----------
+function renderTools() {
+  const defs = lastReq.tools || [];
+  const usage = REPORT.summary.toolUsage || [];
+  const defRows = defs.map(t => `<tr><td>${esc(t.name)}</td><td>${num(t.descriptionChars)}</td><td>${num(t.paramsChars)}</td><td>${num(t.totalChars)}</td></tr>`).join('');
+  const useRows = usage.map(u => `<tr><td>${esc(u.tool)}</td><td>${num(u.calls)}</td><td>${num(u.argsChars)}</td><td>${num(u.argsTokens)}</td></tr>`).join('');
+
+  document.getElementById('panel-tools').innerHTML = `
+    <h2 style="margin-top:0">实际发出去的工具定义</h2>
+    ${defs.length ? `<table><thead><tr><th>工具</th><th>description</th><th>schema</th><th>合计字符</th></tr></thead><tbody>${defRows}</tbody></table>`
+      : '<p class="muted">这一轮没有工具定义</p>'}
+    <h2>工具调用统计（跨请求）</h2>
+    ${usage.length ? `<table><thead><tr><th>工具</th><th>调用次数</th><th>参数字符</th><th>参数 token</th></tr></thead><tbody>${useRows}</tbody></table>`
+      : '<p class="muted">没有工具调用</p>'}`;
+}
+
+// ---------- 标签页 ----------
+document.querySelectorAll('.tabs button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', String(x === b)));
+    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + b.dataset.tab));
+  };
+});
+
+renderCards();
+renderComposition();
+renderEvolution();
+renderMessages();
+renderTools();
+</script>
+</body>
+</html>
