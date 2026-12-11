@@ -135,7 +135,7 @@ func TestStreamingToolCallFormat(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		t.Errorf("content-type = %q, want text/event-stream", ct)
 	}
 

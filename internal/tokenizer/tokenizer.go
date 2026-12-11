@@ -8,8 +8,6 @@
 package tokenizer
 
 import (
-	"encoding/json"
-	"strings"
 	"sync"
 
 	"github.com/pkoukk/tiktoken-go"
@@ -64,65 +62,18 @@ const (
 )
 
 // Message 是参与 prompt token 计算的一条消息。
-type Message struct {
-	Role       string
-	Content    string
-	Name       string
-	ToolCallID string
-	ToolCalls  json.RawMessage
-}
+//
+// 定义在 content.go —— 与多模态解析放在一起，因为两者必须同步演进。
+type Message = contentMessage
 
 // PromptTokens 按 OpenAI 的 chat 模板规则计算请求的 prompt token 数：
 // 每条消息 3 token 固定开销 + 内容分词 + 名字 1 token，加上 assistant priming；
-// 工具定义整段计入。
+// 工具定义整段计入。多模态块（图片/音频/文件）按各自规则计入。
 //
 // exact 为 false 表示分词器不可用、用了字符估算。
 func PromptTokens(messages []Message, toolsJSON string) (int, bool) {
-	total := 0
-	exact := true
-
-	for _, m := range messages {
-		total += TokensPerMessage
-		if m.Content != "" {
-			n, ok := Count(m.Content)
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
-		if m.Name != "" {
-			total += TokensPerName
-			n, ok := Count(m.Name)
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
-		if len(m.ToolCalls) > 0 {
-			n, ok := Count(string(m.ToolCalls))
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
-		if m.ToolCallID != "" {
-			n, ok := Count(m.ToolCallID)
-			if !ok {
-				exact = false
-			}
-			total += n
-		}
-	}
-	total += AssistantPriming
-
-	if toolsJSON != "" {
-		n, ok := Count(toolsJSON)
-		if !ok {
-			exact = false
-		}
-		total += n
-	}
-	return total, exact
+	b := BreakdownOf(messages, toolsJSON)
+	return b.Total, b.Exact
 }
 
 // ContentText 提取消息里可分词的文本。
@@ -131,27 +82,12 @@ func PromptTokens(messages []Message, toolsJSON string) (int, bool) {
 // 同一个函数，否则两边算出的 token 对不上，就没法互相校验。
 //
 // 数组形态按 "\n" 连接各文本块——与 OpenAI 的多模态 content 语义一致。
+//
+// 多模态块本身不进文本（图片/音频/文件有各自的 token 规则），
+// 但它们的解析入口与 ContentParts 共用，见 ContentParts。
 func ContentText(v any) string {
-	switch t := v.(type) {
-	case string:
-		return t
-	case []any:
-		var parts []string
-		for _, item := range t {
-			im, _ := item.(map[string]any)
-			switch im["type"] {
-			case "text", "input_text":
-				parts = append(parts, toString(im["text"]))
-			case "thinking":
-				parts = append(parts, toString(im["thinking"]))
-			case "tool_result":
-				parts = append(parts, ContentText(im["content"]))
-			}
-		}
-		return strings.Join(parts, "\n")
-	default:
-		return ""
-	}
+	text, _ := ContentParts(v)
+	return text
 }
 
 func toString(v any) string {

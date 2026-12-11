@@ -50,11 +50,31 @@ go build -o ctxlab ./cmd/ctxlab
 
 `ctxpipe` 扮演一个**真正的 OpenAI 兼容供应商**。agent 宿主把 baseURL 指过来，它自己组装上下文、自己执行工具、自己回传结果——我们只旁观录制。不花钱、不依赖真 provider，可反复跑。
 
-mock 供应商不是「返回假字符串的假端点」：
+mock 供应商不是「返回假字符串的假端点」——它按 OpenAI / Anthropic 官方协议实现完整表面，**usage 里的 token 是真的**：用 OpenAI 官方的 cl100k_base BPE 分词器，按各自的模板与多模态规则计算，不是硬编码的 0。
 
-- `GET /v1/models` —— 合法模型列表
-- `POST /v1/chat/completions` —— 非流式 / 流式 / tool_calls
-- **usage 里的 token 是真的**：用 OpenAI 官方的 cl100k_base BPE 分词器，按 chat 模板规则计算，不是硬编码的 0
+#### 能力矩阵
+
+| 能力 | OpenAI Chat Completions | OpenAI Responses | Anthropic Messages |
+| --- | --- | --- | --- |
+| 端点 | `POST /v1/chat/completions` | `POST /v1/responses` | `POST /v1/messages` |
+| 流式 | SSE | SSE（6 类事件 + `[DONE]`） | SSE（6 类事件） |
+| 图片输入 | `image_url`（data URL / 远程 URL / 裸 base64） | `input_image` | `image` + `source` |
+| 音频输入 | `input_audio` | — | — |
+| 文件输入 | `file` | `input_file` | `document` |
+| 图片 token | detail=high：缩放 → 512×512 tile → `170×tiles+85`；low：85 | 同左 | 28px patch：`ceil(w/28)×ceil(h/28)`，最长边 1568 |
+| 音频 token | WAV：100 token/秒（按采样时长）；其他：320 字节/token | — | — |
+| Prompt 缓存 | `prompt_cache_key` + 块级 `prompt_cache_breakpoint`；前缀 ≥1024 token 才缓存，按 128 增量 | `prompt_cache_key` | `cache_control: {"type":"ephemeral"}` 断点 |
+| Reasoning | `reasoning_effort` → `reasoning_content` + `reasoning_tokens` | `reasoning` 项 + `summary` | `thinking` 块 + `signature` + `thinking_tokens` |
+| 工具调用 | `tools` / `tool_choice`（none / auto / required / 指定函数）/ `parallel_tool_calls` | 同左 | `tool_choice`（none / auto / any / 指定工具） |
+| 结构化输出 | `response_format`（json_object / json_schema） | `text.format` | — |
+| 采样参数 | `temperature` / `top_p` / `n` / `seed` / `stop` / `max_tokens` | 同左 | `temperature` / `top_p` / `top_k`（见下方版本分支） |
+| 其他 | `logprobs` + `top_logprobs`、`modalities`（audio） | `instructions`、`previous_response_id` | `system`、`service_tier`、`speed`、`stop_sequences` |
+| 错误格式 | `{"error":{"type","message","param","code"}}` | 同左 | `{"type":"error","error":{...},"request_id":"req_..."}` |
+| Token 计数 | 响应 `usage` | 响应 `usage.input_tokens` | `POST /v1/messages/count_tokens` |
+
+**Anthropic 版本分支**：`anthropic-version: 2026-10-21`（当前）已移除 `temperature` / `top_p` / `top_k`，传入即 400；`2023-06-01`（旧版）仍接受，`temperature ∈ [0,1]`。缺省头按当前版本处理。
+
+**缓存只读预热**：`max_tokens=0` 不生成内容——返回空 `content`、`stop_reason: "max_tokens"`、`output_tokens: 0`，只把前缀写进缓存。
 
 ```bash
 go build -o ctxpipe ./cmd/ctxpipe
@@ -74,6 +94,12 @@ cd ~ && omp -p "用 bash 依次运行 echo a、echo b、echo c" --model ctxpipe/
 
 ```bash
 scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
+```
+
+另一个脚本直接打 mock 供应商，验证协议表面的 60 项断言（多模态 token、缓存命中、reasoning、tool_choice 四态、并行调用、错误码、三套 API 的流式事件）：
+
+```bash
+scripts/capability-e2e.sh
 ```
 
 断言的是**行为**而非文本：捕获里必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长，且每轮 prompt token 都必须是精确值。
@@ -173,7 +199,8 @@ OK  prompt tokens:  [7111, 7159, 7207, 7255, 7303, 7351] (exact, cl100k_base)
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
 | P0.5 | `ctxpipe` 线格式录制 + mock 供应商 + 多轮回归脚本 + `ctxlab wire` | 完成 |
-| P1 | Web 面板（静态 HTML，无框架） | 待做 |
+| P1 | Web 面板（静态 HTML，无框架） | 完成 |
+| P1.5 | mock 供应商覆盖 OpenAI Chat / Responses / Anthropic 三套协议表面 | 完成 |
 | P2 | 多宿主支持（dsh / claude / codex） | 待做 |
 
 ## 边界

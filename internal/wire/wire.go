@@ -72,6 +72,14 @@ type Request struct {
 	Messages        []MessageDetail `json:"messages"`
 	ToolCalls       []ToolEvent     `json:"toolCalls"`
 	DeltaFromPrev   int             `json:"deltaFromPrev"`
+
+	// 上游 usage 里的分项计量。
+	// 这些是供应商自己记的账——分析器不推算，只如实搬运。
+	CachedTokens     int `json:"cachedTokens"`
+	CacheWriteTokens int `json:"cacheWriteTokens"`
+	ImageTokens      int `json:"imageTokens"`
+	AudioTokens      int `json:"audioTokens"`
+	ReasoningTokens  int `json:"reasoningTokens"`
 }
 
 // Report 是一次录制会话的汇总。
@@ -176,6 +184,14 @@ func BuildReport(captures []Capture, source string) *Report {
 			req.PromptTokens = pt
 			req.TokensExact = true
 		}
+		// usage 的分项：缓存命中、图片、音频、推理。
+		// 如实搬运上游记的账，分析器不推算。
+		ub := usageDetails(c.Response)
+		req.CachedTokens = ub.CachedTokens
+		req.CacheWriteTokens = ub.CacheWriteTokens
+		req.ImageTokens = ub.ImageTokens
+		req.AudioTokens = ub.AudioTokens
+		req.ReasoningTokens = ub.ReasoningTokens
 		// 两套 token 口径：
 		//   ComponentTokens —— 内容口径：各成分内容相加，回答「上下文里装了什么」
 		//   LayoutTokens    —— 消息模板口径：每条消息固定开销 + 完整 tool_calls
@@ -242,6 +258,8 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 	if c.Protocol == "anthropic" {
 		if sys, ok := body["system"]; ok {
 			acc.addText("system_prompt", textOf(sys))
+			acc.addMedia("image", tokenizer.MediaPartsOf(sys))
+			acc.addMedia("audio", tokenizer.MediaPartsOf(sys))
 		}
 		for _, m := range msgs {
 			mm, _ := m.(map[string]any)
@@ -249,6 +267,8 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 			switch role {
 			case "user":
 				acc.addText("user", contentString(mm["content"]))
+				acc.addMedia("image", tokenizer.MediaPartsOf(mm["content"]))
+				acc.addMedia("audio", tokenizer.MediaPartsOf(mm["content"]))
 			case "assistant":
 				for _, blk := range blocks(mm["content"]) {
 					switch blk["type"] {
@@ -306,6 +326,10 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 			case "tool":
 				acc.addText("tool_result", contentString(mm["content"]))
 			}
+			// 多模态：图片 / 音频 / 文件各自成一项
+			acc.addMedia("image", tokenizer.MediaPartsOf(mm["content"]))
+			acc.addMedia("audio", tokenizer.MediaPartsOf(mm["content"]))
+			acc.addMedia("file", tokenizer.MediaPartsOf(mm["content"]))
 		}
 	}
 
@@ -346,8 +370,26 @@ func (a *acc) addText(kind, text string) {
 	a.tokens[kind] += t
 }
 
+// addMedia 记录一块多模态输入（图片/音频/文件）。
+//
+// 多模态块的 token 数按各自的规则算（图片按 tile、音频按秒），
+// 不走文本分词。字符数记 0——图片没有「字符」这个概念，
+// 填个估计值只会污染成分表。
+func (a *acc) addMedia(kind string, parts []tokenizer.MediaPart) {
+	for _, p := range parts {
+		if p.Tokens <= 0 {
+			continue
+		}
+		if !p.Exact {
+			a.exact = false
+		}
+		a.count[kind]++
+		a.tokens[kind] += p.Tokens
+	}
+}
+
 func (a *acc) list() []Component {
-	order := []string{"system_prompt", "tool_def", "developer", "user", "assistant", "reasoning", "tool_call", "tool_result", "summary"}
+	order := []string{"system_prompt", "tool_def", "developer", "user", "assistant", "reasoning", "tool_call", "tool_result", "image", "audio", "file", "summary"}
 	out := []Component{}
 	for _, k := range order {
 		if a.count[k] > 0 {
@@ -526,6 +568,121 @@ func usagePromptTokens(u any) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// usageBreakdown 是从上游响应里读到的分项计量。
+type usageBreakdown struct {
+	CachedTokens     int
+	CacheWriteTokens int
+	ImageTokens      int
+	AudioTokens      int
+	ReasoningTokens  int
+}
+
+// usageDetails 从响应里提取分项计量。
+//
+// 三种 usage 形态都要认：
+//   - OpenAI Chat Completions：prompt_tokens_details / completion_tokens_details
+//   - OpenAI Responses：input_tokens_details / output_tokens_details
+//   - Anthropic：cache_read_input_tokens / cache_creation_input_tokens
+//
+// 找不到就是零值——上游没报的东西，分析器不编。
+func usageDetails(resp json.RawMessage) usageBreakdown {
+	var out usageBreakdown
+	if len(resp) == 0 {
+		return out
+	}
+
+	var usage any
+	var r map[string]any
+	if json.Unmarshal(resp, &r) == nil {
+		usage = r["usage"]
+	}
+	if usage == nil {
+		// 流式：SSE 文本
+		var s string
+		if json.Unmarshal(resp, &s) != nil {
+			return out
+		}
+		for _, chunk := range sseChunks(s) {
+			var cm map[string]any
+			if json.Unmarshal([]byte(chunk), &cm) != nil {
+				continue
+			}
+			if u, ok := cm["usage"]; ok && u != nil {
+				usage = u
+			}
+		}
+	}
+	if usage == nil {
+		return out
+	}
+
+	m, ok := usage.(map[string]any)
+	if !ok {
+		return out
+	}
+
+	// OpenAI Chat Completions
+	if d, ok := m["prompt_tokens_details"].(map[string]any); ok {
+		out.CachedTokens = intOf(d["cached_tokens"])
+		out.CacheWriteTokens = intOf(d["cache_write_tokens"])
+		out.ImageTokens = intOf(d["image_tokens"])
+		out.AudioTokens = intOf(d["audio_tokens"])
+	}
+	if d, ok := m["completion_tokens_details"].(map[string]any); ok {
+		out.ReasoningTokens = intOf(d["reasoning_tokens"])
+	}
+
+	// OpenAI Responses
+	if d, ok := m["input_tokens_details"].(map[string]any); ok {
+		out.CachedTokens = intOf(d["cached_tokens"])
+		out.CacheWriteTokens = intOf(d["cache_write_tokens"])
+	}
+
+	// Anthropic
+	out.CachedTokens = maxInt(out.CachedTokens, intOf(m["cache_read_input_tokens"]))
+	out.CacheWriteTokens = maxInt(out.CacheWriteTokens, intOf(m["cache_creation_input_tokens"]))
+
+	return out
+}
+
+// intOf 从 any 里取整数。
+func intOf(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	}
+	return 0
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+// sseChunks 拆出 SSE 里的每个 data 块。
+func sseChunks(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		out = append(out, data)
+	}
+	return out
 }
 
 // promptTokensFromSSE 扫描 SSE 分块，找带 usage 的那个。

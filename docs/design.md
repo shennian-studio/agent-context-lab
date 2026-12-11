@@ -40,13 +40,13 @@
 | 组件 | 位置 | 职责 |
 |---|---|---|
 | **录制层** | `cmd/ctxpipe` | 本地 HTTP 服务。录下请求体与响应体 |
-| **mock 供应商** | `internal/provider` | OpenAI 兼容的模型服务：`/v1/models`、`/v1/chat/completions`，usage 为真实 token |
+| **mock 供应商** | `internal/provider` | OpenAI / Anthropic 兼容的模型服务：`/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/messages/count_tokens`，usage 为真实 token |
 | **分词器** | `internal/tokenizer` | cl100k_base 精确分词。provider 与 wire 共用，保证口径一致 |
 | **脱敏** | `internal/redact` | 字节级打码密钥字段，不扰动其余字节 |
 | **分析层** | `internal/wire` | 切分请求体 → 成分构成 / 工具定义 / 演进 / 消息明细；读响应 usage → 精确 token |
 | **Web 面板** | `internal/web` | 自包含单文件 HTML，四个标签页 |
 | **CLI** | `cmd/ctxlab wire` / `web` | 终端渲染 + JSON 输出 + HTML 面板 |
-| **回归** | `scripts/mock-e2e.sh` | 起 mock 供应商 → 真跑 omp → 断言上下文叠加、token 精确、面板完整 |
+| **回归** | `scripts/mock-e2e.sh`、`scripts/capability-e2e.sh` | 前者起 mock 供应商 → 真跑 omp → 断言上下文叠加、token 精确、面板完整；后者直接打 mock 供应商，断言协议表面 60 项 |
 
 ### 一条不变量
 
@@ -70,16 +70,44 @@
 
 ### mock 供应商是真供应商
 
-不是「返回假字符串的假端点」。它按 OpenAI 的协议实现：
+不是「返回假字符串的假端点」。它按 OpenAI 与 Anthropic 的官方协议实现三套 API：
 
 | 端点 | 行为 |
 |---|---|
 | `GET /v1/models` | 返回合法模型列表（`object: list`） |
 | `POST /v1/chat/completions` | 非流式 / 流式 / `tool_calls`，错误也是 OpenAI 格式 |
+| `POST /v1/responses` | Responses API：6 类 SSE 事件、`reasoning` 输出项、`function_call` 输出项 |
+| `POST /v1/messages` | Anthropic Messages API：`thinking` 块、`tool_use` 块、`cache_control` 断点 |
+| `POST /v1/messages/count_tokens` | Anthropic token 计数端点 |
 
-**usage 里的 token 是真的**：用 OpenAI 官方的 `cl100k_base` BPE 分词器，按 chat 模板规则计算（每条消息 3 token 固定开销 + 内容分词 + 名字 1 token，加上 assistant priming；工具定义整段计入）。不是硬编码的 0，也不是字符估算。
+**usage 里的 token 是真的**：用 OpenAI 官方的 `cl100k_base` BPE 分词器，按各自的模板与多模态规则计算（每条消息固定开销 + 内容分词 + 名字 token，加上 assistant priming；工具定义整段计入）。不是硬编码的 0，也不是字符估算。
 
 BPE 词表内嵌在依赖里，**无需联网**。
+
+#### 能力矩阵
+
+| 能力 | OpenAI Chat Completions | OpenAI Responses | Anthropic Messages |
+| --- | --- | --- | --- |
+| 流式 | SSE | SSE（6 类事件 + `[DONE]`） | SSE（6 类事件） |
+| 图片输入 | `image_url`（data URL / 远程 URL / 裸 base64） | `input_image` | `image` + `source` |
+| 音频输入 | `input_audio` | — | — |
+| 文件输入 | `file` | `input_file` | `document` |
+| 图片 token | detail=high：缩放 → 512×512 tile → `170×tiles+85`；low：85 | 同左 | 28px patch：`ceil(w/28)×ceil(h/28)`，最长边 1568 |
+| 音频 token | WAV：100 token/秒（按采样时长）；其他：320 字节/token | — | — |
+| Prompt 缓存 | `prompt_cache_key` + 块级 `prompt_cache_breakpoint`；前缀 ≥1024 token 才缓存，按 128 增量 | `prompt_cache_key` | `cache_control: {"type":"ephemeral"}` 断点 |
+| Reasoning | `reasoning_effort` → `reasoning_content` + `reasoning_tokens` | `reasoning` 项 + `summary` | `thinking` 块 + `signature` + `thinking_tokens` |
+| 工具调用 | `tools` / `tool_choice`（none / auto / required / 指定函数）/ `parallel_tool_calls` | 同左 | `tool_choice`（none / auto / any / 指定工具） |
+| 结构化输出 | `response_format`（json_object / json_schema） | `text.format` | — |
+| 采样参数 | `temperature` / `top_p` / `n` / `seed` / `stop` / `max_tokens` | 同左 | `temperature` / `top_p` / `top_k`（见下方版本分支） |
+| 其他 | `logprobs` + `top_logprobs`、`modalities`（audio） | `instructions`、`previous_response_id` | `system`、`service_tier`、`speed`、`stop_sequences` |
+| 错误格式 | `{"error":{"type","message","param","code"}}` | 同左 | `{"type":"error","error":{...},"request_id":"req_..."}` |
+| Token 计数 | 响应 `usage` | 响应 `usage.input_tokens` | `POST /v1/messages/count_tokens` |
+
+**Anthropic 版本分支**：`anthropic-version: 2026-10-21`（当前）已移除 `temperature` / `top_p` / `top_k`，传入即 400；`2023-06-01`（旧版）仍接受，`temperature ∈ [0,1]`。缺省头按当前版本处理。
+
+**缓存只读预热**：`max_tokens=0` 不生成内容——返回空 `content`、`stop_reason: "max_tokens"`、`output_tokens: 0`，只把前缀写进缓存。
+
+**tool_choice 语义分层**：`none` 永不调用；`required` / `any` / 指定函数是请求的硬约束，不受 mock 自身轮数限制；`auto` 才走 mock 配置的工具名与轮次。这样宿主拿到「必须调用工具」的响应时不会空转。
 
 ## 四个视图
 
@@ -121,6 +149,10 @@ BPE 词表内嵌在依赖里，**无需联网**。
 
 ## 验证方式
 
+两条回归线，各管一头。
+
+### 主线：上下文管线（真跑宿主）
+
 ```bash
 scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
 ```
@@ -135,6 +167,14 @@ OK  message counts: [2, 4, 6, 8, 10, 12]
 OK  body bytes:     [28613, 28846, 29079, 29312, 29545, 29778]
 OK  prompt tokens:  [7111, 7159, 7207, 7255, 7303, 7351] (exact, cl100k_base)
 ```
+
+### 能力线：协议表面（直接打 mock）
+
+```bash
+scripts/capability-e2e.sh
+```
+
+60 项断言，覆盖三套 API 的多模态 token、缓存命中与写入、reasoning、tool_choice 四态、并行调用、结构化输出、错误码与状态码、流式事件序列、Anthropic 版本分支、只读预热。
 
 mock 供应商是本地真模型服务——不花钱、不依赖真 provider，可反复跑。
 
@@ -152,5 +192,6 @@ mock 供应商是本地真模型服务——不花钱、不依赖真 provider，
 |---|---|---|
 | P0.5 | 录制层 + mock 供应商 + 分析层 + 回归脚本 | ✅ 完成 |
 | **P1** | **Web 面板**（静态 HTML，无框架，四个标签页） | ✅ 完成 |
+| **P1.5** | **mock 供应商覆盖 OpenAI Chat / Responses / Anthropic 三套协议表面** | ✅ 完成 |
 | P2 | 多宿主支持（dsh / claude / codex） | 待做 |
 | P3 | 「定位」视图（分支选择路径） | 待做 |

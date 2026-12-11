@@ -183,11 +183,9 @@ func toolsJSONOf(c Capture) string {
 	if json.Unmarshal(rb.Tools, &arr) != nil || len(arr) == 0 {
 		return ""
 	}
-	b, err := json.Marshal(arr)
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	// 与 provider 共用同一个函数——两边的 tools 字节必须一致，
+	// 否则分词结果不同，「上游记账 == 分析器复算」会断。
+	return tokenizer.ToolsJSON(arr)
 }
 
 // messagesForTokenizer 把请求体的消息转成 tokenizer 的输入形态。
@@ -217,12 +215,16 @@ func messagesForTokenizer(c Capture) []tokenizer.Message {
 		if len(mr.Content) > 0 {
 			_ = json.Unmarshal(mr.Content, &cv)
 		}
+		// 多模态块必须一并带过去——图片/音频/文件有各自的 token 规则。
+		// 与 provider 共用 tokenizer.ContentParts，解析口径一致。
+		text, media := tokenizer.ContentParts(cv)
 		out = append(out, tokenizer.Message{
 			Role:       mr.Role,
-			Content:    contentString(cv),
+			Content:    text,
 			Name:       mr.Name,
 			ToolCallID: mr.ToolCallID,
 			ToolCalls:  mr.ToolCalls,
+			Media:      media,
 		})
 	}
 	return out
@@ -262,5 +264,50 @@ func layoutTokensOf(c Capture) int {
 		return 0
 	}
 	n, _ := tokenizer.PromptTokens(messagesForTokenizer(c), toolsJSONOf(c))
+	return n
+}
+
+// anthropicLayoutTokensOf 按 Anthropic Messages API 的口径算 prompt token。
+//
+// 与 OpenAI 的差别：system 是顶层独立字段（算一条消息），
+// 工具用 input_schema，图片按 Anthropic 的公式而不是 OpenAI 的 tile 规则。
+//
+// 与 mock 供应商共用 internal/tokenizer 的同一套算法，
+// 因此结果应当与上游自记的 input_tokens 一致。
+func anthropicLayoutTokensOf(c Capture) int {
+	var req struct {
+		System   json.RawMessage   `json:"system"`
+		Messages []json.RawMessage `json:"messages"`
+		Tools    []json.RawMessage `json:"tools"`
+	}
+	if json.Unmarshal(c.Request, &req) != nil {
+		return 0
+	}
+
+	var msgs []tokenizer.Message
+	if len(req.System) > 0 {
+		var v any
+		if json.Unmarshal(req.System, &v) == nil {
+			text, media := tokenizer.ContentParts(v)
+			msgs = append(msgs, tokenizer.Message{Role: "system", Content: text, Media: media})
+		}
+	}
+	for _, raw := range req.Messages {
+		var mr struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &mr) != nil {
+			continue
+		}
+		var cv any
+		if len(mr.Content) > 0 {
+			_ = json.Unmarshal(mr.Content, &cv)
+		}
+		text, media := tokenizer.ContentParts(cv)
+		msgs = append(msgs, tokenizer.Message{Role: mr.Role, Content: text, Media: media})
+	}
+
+	n, _ := tokenizer.PromptTokens(msgs, tokenizer.ToolsJSON(req.Tools))
 	return n
 }

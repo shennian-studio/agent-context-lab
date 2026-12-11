@@ -103,3 +103,90 @@ func containsSecret(haystack []byte, needle string) bool {
 func idx(haystack []byte, needle string) int {
 	return bytes.Index(haystack, []byte(needle))
 }
+
+// 多模态不变量：带图片/音频/文件的请求，分析器复算也必须与供应商一致。
+//
+// 图片 token 按 tile 规则算，音频按秒算——两边必须用同一套解析。
+// 只要有一边漏算多模态块，diff 就不为 0。
+const multimodalParityFixture = `{
+  "model": "probe",
+  "stream": false,
+  "messages": [
+    {"role": "system", "content": "you are a careful assistant"},
+    {"role": "user", "content": [
+      {"type": "text", "text": "what is in this image?"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "detail": "high"}}
+    ]},
+    {"role": "user", "content": [
+      {"type": "input_audio", "input_audio": {"data": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=", "format": "wav"}}
+    ]},
+    {"role": "user", "content": [
+      {"type": "file", "file": {"file_data": "aGVsbG8gZmlsZSB3b3JsZA==", "filename": "notes.txt"}}
+    ]}
+  ],
+  "tools": []
+}`
+
+func TestMultimodalLayoutTokensMatchProvider(t *testing.T) {
+	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
+
+	upstream, ok := provider.PromptTokens(c.Request)
+	if !ok {
+		t.Fatal("tokenizer unavailable")
+	}
+	ours := layoutTokensOf(c)
+	if ours != upstream {
+		t.Errorf("多模态请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
+	}
+}
+
+// 多模态必须真的占 token——否则这条不变量是空的。
+func TestMultimodalTokensAreNonZero(t *testing.T) {
+	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
+	comp, _, _, _ := analyze(c)
+
+	byKind := map[string]Component{}
+	for _, x := range comp {
+		byKind[x.Kind] = x
+	}
+	if img, ok := byKind["image"]; !ok || img.Tokens <= 0 {
+		t.Errorf("image 成分缺失或 token=0：%+v", comp)
+	}
+	if au, ok := byKind["audio"]; !ok || au.Tokens <= 0 {
+		t.Errorf("audio 成分缺失或 token=0：%+v", comp)
+	}
+	if f, ok := byKind["file"]; !ok || f.Tokens <= 0 {
+		t.Errorf("file 成分缺失或 token=0：%+v", comp)
+	}
+}
+
+// Anthropic 协议的不变量：system 独立成一条，工具用 input_schema。
+const anthropicParityFixture = `{
+  "model": "claude-mock",
+  "max_tokens": 1024,
+  "system": "you are a careful assistant",
+  "messages": [
+    {"role": "user", "content": "hello"},
+    {"role": "assistant", "content": [{"type": "text", "text": "hi"}]},
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "result text"}]}
+  ],
+  "tools": [
+    {"name": "bash", "description": "run a shell command",
+     "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}}}
+  ]
+}`
+
+// Anthropic 的请求体结构不同，provider 用独立入口算——
+// 但两边必须算出同一个数。
+func TestAnthropicLayoutTokensMatchProvider(t *testing.T) {
+	c := Capture{Request: json.RawMessage(anthropicParityFixture), Protocol: "anthropic"}
+
+	upstream, ok := provider.AnthropicPromptTokens(c.Request)
+	if !ok {
+		t.Fatal("tokenizer unavailable")
+	}
+	ours := anthropicLayoutTokensOf(c)
+	if ours != upstream {
+		t.Errorf("Anthropic 请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
+	}
+}
