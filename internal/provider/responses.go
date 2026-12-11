@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/chentianxiong123/agent-context-lab/internal/tokenizer"
@@ -151,8 +150,8 @@ func (p *Provider) responses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 把 input 归一成消息列表
-	msgs := responsesInputMessages(req)
+	// 把 input 归一成消息列表（instructions 在前）
+	msgs := responsesMessages(req)
 	toolsJSON := responsesToolsJSON(req.Tools)
 	bd := tokenizer.BreakdownOf(msgs, toolsJSON)
 
@@ -231,85 +230,37 @@ func (req *responsesRequest) validate() *apiError {
 
 // responsesInputMessages 把 Responses 的 input 归一成消息列表。
 //
-// input 可以是：
-//   - 纯字符串
-//   - 消息数组（EasyInputMessageParam：role + content）
-//   - 输入项数组（带 type 的 item：message / function_call / function_call_output 等）
+// 归一逻辑在 internal/tokenizer.ResponsesInput ——
+// provider 与分析器共用同一份实现，两边的 token 口径才不会错位。
 func responsesInputMessages(req responsesRequest) []tokenizer.Message {
-	var items []any
-	if json.Unmarshal(req.Input, &items) != nil {
-		// 纯字符串
-		var s string
-		if json.Unmarshal(req.Input, &s) == nil {
-			items = []any{map[string]any{"role": "user", "content": s}}
-		}
-	}
+	return tokenizer.ResponsesInput(req.Input)
+}
 
-	var out []tokenizer.Message
-	for _, item := range items {
-		im, _ := item.(map[string]any)
-		if im == nil {
-			continue
-		}
-		typ, _ := im["type"].(string)
-		switch typ {
-		case "", "message":
-			role, _ := im["role"].(string)
-			if role == "" {
-				role = "user"
-			}
-			text, media := tokenizer.ContentParts(im["content"])
-			out = append(out, tokenizer.Message{
-				Role:    role,
-				Content: text,
-				Media:   media,
-			})
-		case "function_call":
-			// 之前轮次的工具调用：计入上下文
-			name, _ := im["name"].(string)
-			args, _ := im["arguments"].(string)
-			raw, _ := json.Marshal(map[string]any{
-				"id": im["call_id"], "type": "function",
-				"function": map[string]any{"name": name, "arguments": args},
-			})
-			out = append(out, tokenizer.Message{
-				Role:      "assistant",
-				ToolCalls: raw,
-			})
-		case "function_call_output":
-			out = append(out, tokenizer.Message{
-				Role:    "tool",
-				Content: fmt.Sprintf("%v", im["output"]),
-			})
-		case "reasoning":
-			// 之前轮次的推理：summary 计入上下文
-			var sb strings.Builder
-			if summaries, ok := im["summary"].([]any); ok {
-				for _, s := range summaries {
-					sm, _ := s.(map[string]any)
-					t, _ := sm["text"].(string)
-					sb.WriteString(t)
-				}
-			}
-			out = append(out, tokenizer.Message{
-				Role:    "assistant",
-				Content: sb.String(),
-			})
-		}
+// responsesInstructions 把 instructions 归一成一条 system 消息。
+//
+// instructions 是 Responses API 的系统提示词——它在真实 API 里计入
+// input_tokens，不能漏。
+func responsesInstructions(req responsesRequest) []tokenizer.Message {
+	if req.Instructions == "" {
+		return nil
 	}
-	return out
+	return []tokenizer.Message{{Role: "system", Content: req.Instructions}}
+}
+
+// responsesMessages 组装参与 prompt token 计算的完整消息列表。
+//
+// instructions 在前，input 项在后——与真实 API 的拼接顺序一致。
+func responsesMessages(req responsesRequest) []tokenizer.Message {
+	out := responsesInstructions(req)
+	return append(out, responsesInputMessages(req)...)
 }
 
 // responsesToolsJSON 复现 tools 的原始字节。
+//
+// 走 tokenizer.ToolsJSON —— 与 Chat Completions / Anthropic 共用，
+// 保证三套协议的 tools 字节处理完全一致。
 func responsesToolsJSON(tools []json.RawMessage) string {
-	if len(tools) == 0 {
-		return ""
-	}
-	var parts []string
-	for _, t := range tools {
-		parts = append(parts, string(t))
-	}
-	return "[" + strings.Join(parts, ",") + "]"
+	return tokenizer.ToolsJSON(tools)
 }
 
 // decideResponsesGeneration 按 Responses 的语义决定输出。

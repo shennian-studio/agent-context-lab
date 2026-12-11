@@ -138,7 +138,7 @@ func (p *pipe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body.Close()
 
-	protocol, model, stream, nMsg, nTools := inspect(body)
+	protocol, model, stream, nMsg, nTools := inspect(r.URL.Path, body)
 	rec := capture{
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
 		Method:    r.Method,
@@ -284,10 +284,16 @@ func (cw *captureWriter) Flush() {
 	}
 }
 
-func inspect(body []byte) (protocol, model string, stream bool, nMsg, nTools int) {
+// inspect 从请求体与路径推断协议、模型、消息数与工具数。
+//
+// 协议优先看路径——路径是最硬的证据：
+// Anthropic 宿主打 /v1/messages，Responses 宿主打 /v1/responses。
+// 只看 body 形状会漏判：Responses 的 body 里没有 messages 数组，
+// Anthropic 的 body 里也没有 messages 的 OpenAI 特征。
+func inspect(path string, body []byte) (protocol, model string, stream bool, nMsg, nTools int) {
 	var m map[string]any
 	if json.Unmarshal(body, &m) != nil {
-		return "unknown", "", false, 0, 0
+		return protocolOfPath(path), "", false, 0, 0
 	}
 	if v, ok := m["model"].(string); ok {
 		model = v
@@ -298,20 +304,49 @@ func inspect(body []byte) (protocol, model string, stream bool, nMsg, nTools int
 	if arr, ok := m["messages"].([]any); ok {
 		nMsg = len(arr)
 	}
+	if arr, ok := m["input"].([]any); ok {
+		nMsg = len(arr)
+	}
 	if arr, ok := m["tools"].([]any); ok {
 		nTools = len(arr)
 	}
 	_, hasSystem := m["system"]
 	_, hasMax := m["max_tokens"]
-	switch {
-	case hasSystem && hasMax:
-		protocol = "anthropic"
-	case nMsg > 0:
-		protocol = "openai"
-	default:
-		protocol = "unknown"
+	_, hasInstructions := m["instructions"]
+
+	// 路径优先——它是更硬的证据。
+	// Anthropic 的 API 就是 /v1/messages，Responses 就是 /v1/responses：
+	// 哪怕 body 里有 messages 数组（Anthropic 也有），也仍然是 Anthropic。
+	protocol = protocolOfPath(path)
+	if protocol == "unknown" {
+		// 路径不认识，才看 body 形状。
+		switch {
+		case hasSystem && hasMax:
+			protocol = "anthropic"
+		case hasInstructions:
+			protocol = "responses"
+		case nMsg > 0:
+			protocol = "openai"
+		}
 	}
 	return
+}
+
+// protocolOfPath 按路径判协议。
+//
+// 路径是比 body 形状更硬的证据：有些宿主发的 body 里没有任何
+// 能区分协议的特征（比如 Responses 的 input 是纯字符串）。
+func protocolOfPath(path string) string {
+	switch {
+	case strings.HasSuffix(path, "/messages"), strings.HasSuffix(path, "/messages/count_tokens"):
+		return "anthropic"
+	case strings.HasSuffix(path, "/responses"):
+		return "responses"
+	case strings.HasSuffix(path, "/chat/completions"):
+		return "openai"
+	default:
+		return "unknown"
+	}
 }
 
 // 密钥形态字段打码：值不落盘，只留字段名与长度。

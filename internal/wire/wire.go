@@ -255,12 +255,12 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 	acc.addText("tool_def", toolsJSONOf(c))
 
 	msgs, _ := body["messages"].([]any)
-	if c.Protocol == "anthropic" {
-		if sys, ok := body["system"]; ok {
-			acc.addText("system_prompt", textOf(sys))
-			acc.addMedia("image", tokenizer.MediaPartsOf(sys))
-			acc.addMedia("audio", tokenizer.MediaPartsOf(sys))
-		}
+	switch c.Protocol {
+	case "anthropic":
+		acc.addText("system_prompt", textOf(body["system"]))
+		acc.addMedia("image", tokenizer.MediaPartsOf(body["system"]))
+		acc.addMedia("audio", tokenizer.MediaPartsOf(body["system"]))
+		acc.addMedia("file", tokenizer.MediaPartsOf(body["system"]))
 		for _, m := range msgs {
 			mm, _ := m.(map[string]any)
 			role, _ := mm["role"].(string)
@@ -269,6 +269,7 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 				acc.addText("user", contentString(mm["content"]))
 				acc.addMedia("image", tokenizer.MediaPartsOf(mm["content"]))
 				acc.addMedia("audio", tokenizer.MediaPartsOf(mm["content"]))
+				acc.addMedia("file", tokenizer.MediaPartsOf(mm["content"]))
 			case "assistant":
 				for _, blk := range blocks(mm["content"]) {
 					switch blk["type"] {
@@ -283,8 +284,54 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 					}
 				}
 			}
+			// Anthropic 的工具结果在 user 消息里，用 tool_result 块承载。
+			for _, blk := range blocks(mm["content"]) {
+				if blk["type"] != "tool_result" {
+					continue
+				}
+				acc.addText("tool_result", contentString(blk["content"]))
+			}
 		}
-	} else {
+	case "responses":
+		acc.addText("system_prompt", str(body["instructions"]))
+		items, _ := body["input"].([]any)
+		for _, item := range items {
+			im, _ := item.(map[string]any)
+			typ, _ := im["type"].(string)
+			switch typ {
+			case "", "message":
+				role, _ := im["role"].(string)
+				if role == "" {
+					role = "user"
+				}
+				switch role {
+				case "system", "developer":
+					acc.addText("system_prompt", contentString(im["content"]))
+				case "user":
+					acc.addText("user", contentString(im["content"]))
+				case "assistant":
+					acc.addText("assistant", contentString(im["content"]))
+				default:
+					acc.addText(role, contentString(im["content"]))
+				}
+				acc.addMedia("image", tokenizer.MediaPartsOf(im["content"]))
+				acc.addMedia("audio", tokenizer.MediaPartsOf(im["content"]))
+				acc.addMedia("file", tokenizer.MediaPartsOf(im["content"]))
+			case "function_call":
+				name, _ := im["name"].(string)
+				args, _ := im["arguments"].(string)
+				acc.addText("tool_call", args+name)
+			case "function_call_output":
+				acc.addText("tool_result", contentString(im["output"]))
+			case "reasoning":
+				var sb strings.Builder
+				for _, s := range blocks(im["summary"]) {
+					sb.WriteString(str(s["text"]))
+				}
+				acc.addText("reasoning", sb.String())
+			}
+		}
+	default:
 		for _, m := range msgs {
 			mm, _ := m.(map[string]any)
 			role, _ := mm["role"].(string)
@@ -334,7 +381,13 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 	}
 
 	hasReasoning := acc.chars["reasoning"] > 0
-	return acc.list(), tools, len(msgs), hasReasoning
+	// 消息条数按协议取：Responses 没有 messages 数组，数的是 input 项。
+	msgCount := len(msgs)
+	if c.Protocol == "responses" {
+		items, _ := body["input"].([]any)
+		msgCount = len(items)
+	}
+	return acc.list(), tools, msgCount, hasReasoning
 }
 
 type acc struct {
@@ -414,20 +467,44 @@ func (a *acc) list() []Component {
 	return out
 }
 
+// parseTools 解析工具定义。
+//
+// 三套协议的工具形态不同：
+//
+//	Chat Completions  {"type":"function","function":{"name","description","parameters"}}
+//	Responses        {"type":"function","name","description","parameters"}
+//	Anthropic        {"name","description","input_schema"}
+//
+// 都要能读出工具名、描述长度与参数体长度——
+// 分析器的「工具定义逐个体积」视图不区分协议。
 func parseTools(body map[string]any) []ToolSchema {
 	raw, _ := body["tools"].([]any)
 	out := make([]ToolSchema, 0, len(raw))
 	for _, t := range raw {
 		tm, _ := t.(map[string]any)
+		// 嵌套形态（Chat Completions）
 		fn, _ := tm["function"].(map[string]any)
+		// 扁平形态（Responses / Anthropic）
+		if fn == nil {
+			fn = tm
+		}
 		name, _ := fn["name"].(string)
 		if name == "" {
 			name, _ = tm["name"].(string)
 		}
 		desc, _ := fn["description"].(string)
+		if desc == "" {
+			desc, _ = tm["description"].(string)
+		}
 		params := 0
-		if p, ok := fn["parameters"]; ok {
-			params = len(mustJSON(p))
+		// parameters（OpenAI）/ input_schema（Anthropic）
+		for _, key := range []string{"parameters", "input_schema"} {
+			if p, ok := fn[key]; ok {
+				params += len(mustJSON(p))
+			}
+			if p, ok := tm[key]; ok {
+				params += len(mustJSON(p))
+			}
 		}
 		out = append(out, ToolSchema{
 			Name:        name,

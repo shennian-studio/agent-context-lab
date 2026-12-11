@@ -126,7 +126,8 @@ func Breakdown(body []byte) (tokenizer.Breakdown, bool) {
 // 与 Chat Completions 的差别：
 //   - system 是独立的顶层字段，算一条消息
 //   - 工具用 input_schema，不是 function.parameters
-//   - 图片按 Anthropic 的公式（ceil(w×h/750)）而不是 OpenAI 的 tile 规则
+//   - 图片按 Anthropic 的公式（28px patch：ceil(w/28)×ceil(h/28)）
+//     而不是 OpenAI 的 tile 规则
 func AnthropicPromptTokens(body []byte) (int, bool) {
 	var req anthropicRequest
 	if json.Unmarshal(body, &req) != nil {
@@ -135,6 +136,22 @@ func AnthropicPromptTokens(body []byte) (int, bool) {
 	msgs := anthropicMessagesForTokenizer(req)
 	toolsJSON := anthropicToolsJSON(req.Tools)
 	b := tokenizer.BreakdownOf(msgs, toolsJSON)
+	return b.Total, b.Exact
+}
+
+// ResponsesPromptTokens 按 Responses API 的口径计算 prompt token。
+//
+// 与 Chat Completions 的差别：
+//   - 输入是 input 项数组（message / function_call / function_call_output / reasoning）
+//   - instructions 是独立的顶层字段，算一条 system 消息
+//   - 工具是扁平结构（name / parameters），不是嵌套的 function
+func ResponsesPromptTokens(body []byte) (int, bool) {
+	var req responsesRequest
+	if json.Unmarshal(body, &req) != nil {
+		return 0, false
+	}
+	msgs := responsesMessages(req)
+	b := tokenizer.BreakdownOf(msgs, responsesToolsJSON(req.Tools))
 	return b.Total, b.Exact
 }
 

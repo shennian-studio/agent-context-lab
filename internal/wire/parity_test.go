@@ -190,3 +190,162 @@ func TestAnthropicLayoutTokensMatchProvider(t *testing.T) {
 		t.Errorf("Anthropic 请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
 	}
 }
+
+// Responses 协议的不变量：input 是项数组，instructions 是顶层字段，
+// 工具是扁平结构（name / parameters）。
+const responsesParityFixture = `{
+  "model": "gpt-mock",
+  "instructions": "you are a careful assistant",
+  "input": [
+    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]},
+    {"type": "function_call", "call_id": "call_1", "name": "bash", "arguments": "{\"command\":\"echo hi\"}"},
+    {"type": "function_call_output", "call_id": "call_1", "output": "result text"},
+    {"type": "reasoning", "summary": [{"type": "summary_text", "text": "thinking about it"}]}
+  ],
+  "tools": [
+    {"type": "function", "name": "bash", "description": "run a shell command",
+     "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}
+  ]
+}`
+
+// Responses 的请求体结构不同，provider 用独立入口算——
+// 但两边必须算出同一个数。
+func TestResponsesLayoutTokensMatchProvider(t *testing.T) {
+	c := Capture{Request: json.RawMessage(responsesParityFixture), Protocol: "responses"}
+
+	upstream, ok := provider.ResponsesPromptTokens(c.Request)
+	if !ok {
+		t.Fatal("tokenizer unavailable")
+	}
+	ours := responsesLayoutTokensOf(c)
+	if ours != upstream {
+		t.Errorf("Responses 请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
+	}
+}
+
+// layoutTokensOf 必须按协议分派——用错口径 diff 就不为 0。
+func TestLayoutTokensDispatchByProtocol(t *testing.T) {
+	cases := []struct {
+		protocol string
+		body     string
+		want     int
+	}{
+		{"anthropic", anthropicParityFixture, 0},
+		{"responses", responsesParityFixture, 0},
+	}
+	for _, c := range cases {
+		capture := Capture{Request: json.RawMessage(c.body), Protocol: c.protocol}
+		got := layoutTokensOf(capture)
+		if got <= 0 {
+			t.Errorf("%s: layoutTokensOf = %d, want > 0", c.protocol, got)
+		}
+	}
+
+	// openai 走默认分支
+	oc := Capture{Request: json.RawMessage(parityFixture)}
+	if layoutTokensOf(oc) != openaiLayoutTokensOf(oc) {
+		t.Error("openai 协议应走 openaiLayoutTokensOf")
+	}
+}
+
+// Responses 的成分切分：instructions、四种 input 项都要落到正确的成分。
+func TestResponsesComponentParsing(t *testing.T) {
+	rep := BuildReport([]Capture{{
+		Seq:      1,
+		Model:    "gpt-mock",
+		Protocol: "responses",
+		Request:  json.RawMessage(responsesParityFixture),
+	}}, "test")
+
+	if len(rep.Requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(rep.Requests))
+	}
+	req := rep.Requests[0]
+
+	comp := map[string]Component{}
+	for _, c := range req.Components {
+		comp[c.Kind] = c
+	}
+	if f, ok := comp["system_prompt"]; !ok || f.Chars == 0 {
+		t.Errorf("responses: instructions 应计入 system_prompt：%+v", req.Components)
+	}
+	if f, ok := comp["user"]; !ok || f.Chars == 0 {
+		t.Errorf("responses: input message 应计入 user：%+v", req.Components)
+	}
+	if f, ok := comp["assistant"]; !ok || f.Chars == 0 {
+		t.Errorf("responses: assistant message 应计入 assistant：%+v", req.Components)
+	}
+	if f, ok := comp["tool_call"]; !ok || f.Chars == 0 {
+		t.Errorf("responses: function_call 应计入 tool_call：%+v", req.Components)
+	}
+	if f, ok := comp["tool_result"]; !ok || f.Chars == 0 {
+		t.Errorf("responses: function_call_output 应计入 tool_result：%+v", req.Components)
+	}
+	if f, ok := comp["reasoning"]; !ok || f.Chars == 0 {
+		t.Errorf("responses: reasoning summary 应计入 reasoning：%+v", req.Components)
+	}
+	if req.MessageCount != 5 {
+		t.Errorf("MessageCount = %d, want 5（input 项数）", req.MessageCount)
+	}
+	if req.ToolCount != 1 {
+		t.Errorf("ToolCount = %d, want 1", req.ToolCount)
+	}
+}
+
+// Anthropic 的工具结果在 user 消息的 tool_result 块里——
+// 必须落成 tool_result 成分，不能混进 user 文本。
+func TestAnthropicToolResultComponent(t *testing.T) {
+	rep := BuildReport([]Capture{{
+		Seq:      1,
+		Model:    "claude-mock",
+		Protocol: "anthropic",
+		Request:  json.RawMessage(anthropicParityFixture),
+	}}, "test")
+
+	req := rep.Requests[0]
+	comp := map[string]Component{}
+	for _, c := range req.Components {
+		comp[c.Kind] = c
+	}
+	if f, ok := comp["tool_result"]; !ok || f.Chars == 0 {
+		t.Errorf("anthropic: tool_result 块应计入 tool_result：%+v", req.Components)
+	}
+	if f, ok := comp["tool_def"]; !ok || f.Chars == 0 {
+		t.Errorf("anthropic: 工具定义应计入 tool_def：%+v", req.Components)
+	}
+}
+
+// 扁平工具格式（Anthropic 的 input_schema、Responses 的 parameters）
+// 都要能读出工具名与参数体长度。
+func TestFlatToolFormatParsing(t *testing.T) {
+	anthropic := BuildReport([]Capture{{
+		Seq: 1, Model: "claude-mock", Protocol: "anthropic",
+		Request: json.RawMessage(anthropicParityFixture),
+	}}, "test")
+	ts := anthropic.Requests[0].Tools
+	if len(ts) != 1 {
+		t.Fatalf("anthropic 工具数 = %d, want 1", len(ts))
+	}
+	if ts[0].Name != "bash" {
+		t.Errorf("anthropic 工具名 = %q, want bash", ts[0].Name)
+	}
+	if ts[0].Params == 0 {
+		t.Error("anthropic input_schema 的参数长度应为 0 以外的值")
+	}
+
+	responses := BuildReport([]Capture{{
+		Seq: 1, Model: "gpt-mock", Protocol: "responses",
+		Request: json.RawMessage(responsesParityFixture),
+	}}, "test")
+	ts2 := responses.Requests[0].Tools
+	if len(ts2) != 1 {
+		t.Fatalf("responses 工具数 = %d, want 1", len(ts2))
+	}
+	if ts2[0].Name != "bash" {
+		t.Errorf("responses 工具名 = %q, want bash", ts2[0].Name)
+	}
+	if ts2[0].Params == 0 {
+		t.Error("responses parameters 的参数长度应为 0 以外的值")
+	}
+}

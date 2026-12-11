@@ -52,6 +52,27 @@ go build -o ctxlab ./cmd/ctxlab
 
 mock 供应商不是「返回假字符串的假端点」——它按 OpenAI / Anthropic 官方协议实现完整表面，**usage 里的 token 是真的**：用 OpenAI 官方的 cl100k_base BPE 分词器，按各自的模板与多模态规则计算，不是硬编码的 0。
 
+#### 三套协议，分析器都认
+
+| 协议 | 端点 | 请求形态 | 分析器识别 |
+|---|---|---|---|
+| **OpenAI Chat Completions** | `/v1/chat/completions` | `messages[]` + 嵌套 `function` 工具 | ✅ |
+| **OpenAI Responses** | `/v1/responses` | `input[]` 项数组 + `instructions` + 扁平工具 | ✅ |
+| **Anthropic Messages** | `/v1/messages` | 顶层 `system` + `messages[]` + `input_schema` 工具 | ✅ |
+
+协议**优先按路径识别**——路径比 body 形状更硬：Anthropic 的 body 里也有 `messages` 数组，光看形状会认错。
+
+三套协议各自有独立的切分与分词口径，分析器按 `protocol` 分派：
+
+| 差异点 | Chat Completions | Responses | Anthropic |
+|---|---|---|---|
+| 系统提示词 | `messages` 里 role=system | 顶层 `instructions` | 顶层 `system` |
+| 输入项 | `messages[]` | `input[]`（message / function_call / function_call_output / reasoning） | `messages[]`（content 块数组） |
+| 工具定义 | 嵌套 `function.parameters` | 扁平 `parameters` | 扁平 `input_schema` |
+| 工具结果 | role=tool 的消息 | `function_call_output` 项 | user 消息里的 `tool_result` 块 |
+| 工具调用 | assistant 的 `tool_calls` | `function_call` 项 | assistant 的 `tool_use` 块 |
+| 图片 token | OpenAI tile 规则 | 同左 | Anthropic 28px patch |
+
 #### 能力矩阵
 
 | 能力 | OpenAI Chat Completions | OpenAI Responses | Anthropic Messages |
@@ -100,6 +121,12 @@ scripts/mock-e2e.sh --agent omp --turns 5 --tool bash
 
 ```bash
 scripts/capability-e2e.sh
+```
+
+第三个脚本录下三套协议的请求再跑分析器，验证**每套协议的复算与上游记账都差 0**：
+
+```bash
+scripts/protocol-e2e.sh
 ```
 
 断言的是**行为**而非文本：捕获里必须出现 `assistant(tool_calls)` 与 `tool(tool_result)` 交替叠加，消息数与请求体字节数必须单调增长，且每轮 prompt token 都必须是精确值。
@@ -172,13 +199,23 @@ OK  prompt tokens:  [7111, 7159, 7207, 7255, 7303, 7351] (exact, cl100k_base)
 #3   7207  ←→  7207     #6   7351  ←→  7351
 ```
 
-这条不变量成立意味着：分析器的 chat 模板算法与供应商一致、录制到磁盘的请求体没有被脱敏扰动字节、工具定义的 JSON 字节序在两边保持一致。任何一处退化都会让 diff ≠ 0。
+三套协议各自成立（`scripts/protocol-e2e.sh` 实测）：
+
+```
+openai     上游  53  复算  53  差 0
+responses  上游  86  复算  86  差 0
+anthropic  上游  57  复算  57  差 0
+```
+
+这条不变量成立意味着：分析器的分词算法与供应商一致、录制到磁盘的请求体没有被脱敏扰动字节、工具定义的 JSON 字节序在两边保持一致。任何一处退化都会让 diff ≠ 0。
 
 守住它需要三件事：
 
 1. **共享分词器**（`internal/tokenizer`）——provider 与 wire 用同一套算法
 2. **字节级脱敏**（`internal/redact`）——只替换密钥字段的值，键顺序与其余字节原样保留
 3. **原始字节保真**——tools 与 tool_calls 必须用 `json.RawMessage` 传递，经 map 往返会重排键，字节一变分词就变
+
+另外：**归一入口唯一**。多模态解析（`tokenizer.ContentParts`）与 Responses input 归一（`tokenizer.ResponsesInput`）都放在 tokenizer 里，provider 与 wire 共用同一份实现——两边各写一套，diff 立刻不为 0。
 
 ## 设计
 
@@ -201,7 +238,9 @@ OK  prompt tokens:  [7111, 7159, 7207, 7255, 7303, 7351] (exact, cl100k_base)
 | P0.5 | `ctxpipe` 线格式录制 + mock 供应商 + 多轮回归脚本 + `ctxlab wire` | 完成 |
 | P1 | Web 面板（静态 HTML，无框架） | 完成 |
 | P1.5 | mock 供应商覆盖 OpenAI Chat / Responses / Anthropic 三套协议表面 | 完成 |
-| P2 | 多宿主支持（dsh / claude / codex） | 待做 |
+| **P2** | **三套协议的分析器适配**（录制层按路径识别协议，分析层按协议分派口径） | **完成** |
+| P2.5 | 更多宿主（dsh / codex / claude code）的真实请求体形态适配 | 待做 |
+| P3 | 「定位」视图（分支选择路径） | 待做 |
 
 ## 边界
 

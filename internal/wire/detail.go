@@ -48,6 +48,18 @@ const previewLimit = 160
 //
 // 与 analyze 用同一套切分逻辑，保证成分表与明细表口径一致。
 func buildDetails(c Capture) ([]MessageDetail, []ToolEvent) {
+	switch c.Protocol {
+	case "responses":
+		return responsesDetails(c)
+	case "anthropic":
+		return anthropicDetails(c)
+	default:
+		return openaiDetails(c)
+	}
+}
+
+// openaiDetails 拆 Chat Completions 的消息明细。
+func openaiDetails(c Capture) ([]MessageDetail, []ToolEvent) {
 	var body map[string]any
 	if err := json.Unmarshal(c.Request, &body); err != nil {
 		return nil, nil
@@ -113,6 +125,136 @@ func buildDetails(c Capture) ([]MessageDetail, []ToolEvent) {
 			out = append(out, makeDetail(idx, role, "text", contentString(mm["content"]), "", ""))
 		}
 		idx++
+	}
+	return out, events
+}
+
+// anthropicDetails 拆 Anthropic Messages 的消息明细。
+//
+// Anthropic 的形态差异：
+//   - system 是顶层独立字段
+//   - 工具调用是 assistant 消息里的 tool_use 块
+//   - 工具结果是 user 消息里的 tool_result 块
+func anthropicDetails(c Capture) ([]MessageDetail, []ToolEvent) {
+	var body map[string]any
+	if err := json.Unmarshal(c.Request, &body); err != nil {
+		return nil, nil
+	}
+	var out []MessageDetail
+	var events []ToolEvent
+	idx := 0
+
+	if sys, ok := body["system"]; ok {
+		out = append(out, makeDetail(idx, "system", "text", contentString(sys), "", ""))
+		idx++
+	}
+
+	msgs, _ := body["messages"].([]any)
+	for _, m := range msgs {
+		mm, _ := m.(map[string]any)
+		role, _ := mm["role"].(string)
+		switch role {
+		case "user":
+			// tool_result 块单独成条
+			hasBlock := false
+			for _, blk := range blocks(mm["content"]) {
+				if blk["type"] != "tool_result" {
+					continue
+				}
+				hasBlock = true
+				tcID, _ := blk["tool_use_id"].(string)
+				out = append(out, makeDetail(idx, "tool", "tool_result", contentString(blk["content"]), "", tcID))
+				idx++
+			}
+			if !hasBlock {
+				out = append(out, makeDetail(idx, role, "text", contentString(mm["content"]), "", ""))
+				idx++
+			}
+		case "assistant":
+			for _, blk := range blocks(mm["content"]) {
+				switch blk["type"] {
+				case "text":
+					out = append(out, makeDetail(idx, role, "text", str(blk["text"]), "", ""))
+					idx++
+				case "thinking":
+					out = append(out, makeDetail(idx, role, "reasoning", str(blk["thinking"]), "", ""))
+					idx++
+				case "tool_use":
+					name, _ := blk["name"].(string)
+					tcID, _ := blk["id"].(string)
+					args := mustJSON(blk["input"])
+					out = append(out, makeDetail(idx, role, "tool_call", args, name, tcID))
+					events = append(events, ToolEvent{
+						Tool:       name,
+						ArgsChars:  len(args),
+						ArgsTokens: countOrZero(args),
+						CallID:     tcID,
+					})
+					idx++
+				}
+			}
+		default:
+			out = append(out, makeDetail(idx, role, "text", contentString(mm["content"]), "", ""))
+			idx++
+		}
+	}
+	return out, events
+}
+
+// responsesDetails 拆 Responses API 的输入项明细。
+//
+// input 项有四种：message / function_call / function_call_output / reasoning。
+// instructions 是顶层字段，单独成条。
+func responsesDetails(c Capture) ([]MessageDetail, []ToolEvent) {
+	var body map[string]any
+	if err := json.Unmarshal(c.Request, &body); err != nil {
+		return nil, nil
+	}
+	var out []MessageDetail
+	var events []ToolEvent
+	idx := 0
+
+	if s, ok := body["instructions"].(string); ok && s != "" {
+		out = append(out, makeDetail(idx, "system", "text", s, "", ""))
+		idx++
+	}
+
+	items, _ := body["input"].([]any)
+	for _, item := range items {
+		im, _ := item.(map[string]any)
+		typ, _ := im["type"].(string)
+		switch typ {
+		case "", "message":
+			role, _ := im["role"].(string)
+			if role == "" {
+				role = "user"
+			}
+			out = append(out, makeDetail(idx, role, "text", contentString(im["content"]), "", ""))
+			idx++
+		case "function_call":
+			name, _ := im["name"].(string)
+			args, _ := im["arguments"].(string)
+			callID, _ := im["call_id"].(string)
+			out = append(out, makeDetail(idx, "assistant", "tool_call", args, name, callID))
+			events = append(events, ToolEvent{
+				Tool:       name,
+				ArgsChars:  len(args),
+				ArgsTokens: countOrZero(args),
+				CallID:     callID,
+			})
+			idx++
+		case "function_call_output":
+			callID, _ := im["call_id"].(string)
+			out = append(out, makeDetail(idx, "tool", "tool_result", contentString(im["output"]), "", callID))
+			idx++
+		case "reasoning":
+			var sb strings.Builder
+			for _, s := range blocks(im["summary"]) {
+				sb.WriteString(str(s["text"]))
+			}
+			out = append(out, makeDetail(idx, "assistant", "reasoning", sb.String(), "", ""))
+			idx++
+		}
 	}
 	return out, events
 }
@@ -254,16 +396,63 @@ func normalizeContent(v any) string {
 	}
 }
 
-// layoutTokensOf 按 OpenAI 的 chat 模板规则算整次请求的 prompt token 数。
+// layoutTokensOf 按协议算整次请求的 prompt token 数。
 //
-// 与 mock 供应商用的是同一套算法（internal/tokenizer），因此结果应当与上游
-// 自记的 prompt_tokens 一致——这让「上游记账 == 分析器复算」成为可验证的不变量。
+// 三套协议各有自己的口径，分派到各自的实现：
+//
+//	openai    Chat Completions：messages 数组 + 嵌套 function 工具
+//	responses Responses API：input 项数组 + instructions + 扁平工具
+//	anthropic Anthropic Messages：顶层 system + input_schema 工具
+//
+// 每套都与 mock 供应商共用 internal/tokenizer 的同一套算法，
+// 因此结果应当与上游自记的 prompt_tokens 一致——
+// 这让「上游记账 == 分析器复算」成为可验证的不变量。
 func layoutTokensOf(c Capture) int {
+	switch c.Protocol {
+	case "anthropic":
+		return anthropicLayoutTokensOf(c)
+	case "responses":
+		return responsesLayoutTokensOf(c)
+	default:
+		return openaiLayoutTokensOf(c)
+	}
+}
+
+// openaiLayoutTokensOf 按 OpenAI Chat Completions 的 chat 模板规则算 prompt token。
+func openaiLayoutTokensOf(c Capture) int {
 	var body map[string]any
 	if err := json.Unmarshal(c.Request, &body); err != nil {
 		return 0
 	}
 	n, _ := tokenizer.PromptTokens(messagesForTokenizer(c), toolsJSONOf(c))
+	return n
+}
+
+// responsesLayoutTokensOf 按 Responses API 的口径算 prompt token。
+//
+// 与 Chat Completions 的差别：
+//   - 输入是 input 项数组（message / function_call / function_call_output / reasoning）
+//   - instructions 是独立的顶层字段，算一条 system 消息
+//   - 工具是扁平结构（name / parameters）
+//
+// 归一走 tokenizer.ResponsesInput —— 与 mock 供应商同一份实现。
+func responsesLayoutTokensOf(c Capture) int {
+	var req struct {
+		Input        json.RawMessage   `json:"input"`
+		Instructions string            `json:"instructions"`
+		Tools        []json.RawMessage `json:"tools"`
+	}
+	if json.Unmarshal(c.Request, &req) != nil {
+		return 0
+	}
+
+	var msgs []tokenizer.Message
+	if req.Instructions != "" {
+		msgs = append(msgs, tokenizer.Message{Role: "system", Content: req.Instructions})
+	}
+	msgs = append(msgs, tokenizer.ResponsesInput(req.Input)...)
+
+	n, _ := tokenizer.PromptTokens(msgs, tokenizer.ToolsJSON(req.Tools))
 	return n
 }
 

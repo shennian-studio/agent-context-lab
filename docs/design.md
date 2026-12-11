@@ -39,14 +39,14 @@
 
 | 组件 | 位置 | 职责 |
 |---|---|---|
-| **录制层** | `cmd/ctxpipe` | 本地 HTTP 服务。录下请求体与响应体 |
+| **录制层** | `cmd/ctxpipe` | 本地 HTTP 服务。录下请求体与响应体；**按路径识别协议**（`/v1/messages` → anthropic，`/v1/responses` → responses，`/v1/chat/completions` → openai） |
 | **mock 供应商** | `internal/provider` | OpenAI / Anthropic 兼容的模型服务：`/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/messages/count_tokens`，usage 为真实 token |
 | **分词器** | `internal/tokenizer` | cl100k_base 精确分词。provider 与 wire 共用，保证口径一致 |
 | **脱敏** | `internal/redact` | 字节级打码密钥字段，不扰动其余字节 |
 | **分析层** | `internal/wire` | 切分请求体 → 成分构成 / 工具定义 / 演进 / 消息明细；读响应 usage → 精确 token |
 | **Web 面板** | `internal/web` | 自包含单文件 HTML，四个标签页 |
 | **CLI** | `cmd/ctxlab wire` / `web` | 终端渲染 + JSON 输出 + HTML 面板 |
-| **回归** | `scripts/mock-e2e.sh`、`scripts/capability-e2e.sh` | 前者起 mock 供应商 → 真跑 omp → 断言上下文叠加、token 精确、面板完整；后者直接打 mock 供应商，断言协议表面 60 项 |
+| **回归** | `scripts/mock-e2e.sh`、`scripts/capability-e2e.sh`、`scripts/protocol-e2e.sh` | 主线：起 mock → 真跑 omp → 断言上下文叠加与 token 精确；能力线：打 mock 供应商断言协议表面 60 项；协议线：录三套协议 → 跑分析器 → 断言每套复算差 0 |
 
 ### 一条不变量
 
@@ -67,6 +67,29 @@
 #2 7159 ←→ 7159    #5 7303 ←→ 7303
 #3 7207 ←→ 7207    #6 7351 ←→ 7351
 ```
+
+### 三套协议，分析器都认
+
+| 协议 | 端点 | 请求形态 | 分析器识别 |
+|---|---|---|---|
+| **OpenAI Chat Completions** | `/v1/chat/completions` | `messages[]` + 嵌套 `function` 工具 | ✅ |
+| **OpenAI Responses** | `/v1/responses` | `input[]` 项数组 + `instructions` + 扁平工具 | ✅ |
+| **Anthropic Messages** | `/v1/messages` | 顶层 `system` + `messages[]` + `input_schema` 工具 | ✅ |
+
+**协议优先按路径识别。** 路径比 body 形状更硬——Anthropic 的 body 里也有 `messages` 数组，光看形状会把 Anthropic 认成 OpenAI。路径不认识时才回退到 body 形状启发。
+
+三套协议各自有独立的切分与分词口径，分析层按 `protocol` 分派：
+
+| 差异点 | Chat Completions | Responses | Anthropic |
+|---|---|---|---|
+| 系统提示词 | `messages` 里 role=system | 顶层 `instructions` | 顶层 `system` |
+| 输入项 | `messages[]` | `input[]`（message / function_call / function_call_output / reasoning） | `messages[]`（content 块数组） |
+| 工具定义 | 嵌套 `function.parameters` | 扁平 `parameters` | 扁平 `input_schema` |
+| 工具结果 | role=tool 的消息 | `function_call_output` 项 | user 消息里的 `tool_result` 块 |
+| 工具调用 | assistant 的 `tool_calls` | `function_call` 项 | assistant 的 `tool_use` 块 |
+| 图片 token | OpenAI tile 规则 | 同左 | Anthropic 28px patch |
+
+**归一入口唯一**：多模态解析（`tokenizer.ContentParts`）与 Responses input 归一（`tokenizer.ResponsesInput`）都放在 `internal/tokenizer`，provider 与 wire 共用同一份实现。两边各写一套，diff 立刻不为 0。
 
 ### mock 供应商是真供应商
 
@@ -176,6 +199,22 @@ scripts/capability-e2e.sh
 
 60 项断言，覆盖三套 API 的多模态 token、缓存命中与写入、reasoning、tool_choice 四态、并行调用、结构化输出、错误码与状态码、流式事件序列、Anthropic 版本分支、只读预热。
 
+### 协议线：录制 → 分析 → 复算（三套协议）
+
+```bash
+scripts/protocol-e2e.sh
+```
+
+录下三套协议的请求，跑 `ctxlab wire`，断言**每套协议的复算与上游记账都差 0**，且成分切分按协议生效：
+
+```
+OK  协议识别: {'openai': 2, 'responses': 1, 'anthropic': 1}
+OK  openai     上游   53  复算   53  差 0
+OK  responses  上游   86  复算   86  差 0
+OK  anthropic  上游   57  复算   57  差 0
+OK  4 次请求，复算与上游记账全部一致
+```
+
 mock 供应商是本地真模型服务——不花钱、不依赖真 provider，可反复跑。
 
 ## 边界
@@ -193,5 +232,6 @@ mock 供应商是本地真模型服务——不花钱、不依赖真 provider，
 | P0.5 | 录制层 + mock 供应商 + 分析层 + 回归脚本 | ✅ 完成 |
 | **P1** | **Web 面板**（静态 HTML，无框架，四个标签页） | ✅ 完成 |
 | **P1.5** | **mock 供应商覆盖 OpenAI Chat / Responses / Anthropic 三套协议表面** | ✅ 完成 |
-| P2 | 多宿主支持（dsh / claude / codex） | 待做 |
+| **P2** | **三套协议的分析器适配**（录制层按路径识别协议，分析层按协议分派口径） | ✅ 完成 |
+| P2.5 | 更多宿主（dsh / codex / claude code）的真实请求体形态适配 | 待做 |
 | P3 | 「定位」视图（分支选择路径） | 待做 |
