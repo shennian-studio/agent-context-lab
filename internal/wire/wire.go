@@ -123,17 +123,19 @@ type Summary struct {
 	TotalTokens     int         `json:"totalTokens"`
 	ToolUsage       []ToolUsage `json:"toolUsage"`
 
-	// 服务端不可见开销。
+	// 上游计数与我们复算的差。
 	//
-	// ServerSideTokens 是末次请求的「上游自记 − 我们复算」差值。
-	// ServerSideStable 表示这个差值在全部请求里**是常数**——
-	// 这是「固定的服务端前缀（注入的系统提示词 / 通道模板）」的签名。
+	// UpstreamGap 是末次请求的「上游自记 − 我们复算」差值。
+	// UpstreamGapStable 表示这个差值在全部请求里**是常数**。
 	//
-	// 实测：agnes 通道上恒为 +65，与内容长度无关；
-	// 同一时刻复算与上游记账「差 0」的结论只在 mock 上成立，
-	// 因为 mock 与分析器共用同一套分词与模板。
-	ServerSideTokens int  `json:"serverSideTokens"`
-	ServerSideStable bool `json:"serverSideStable"`
+	// 实测：真实上游用的不是 cl100k_base，是它自己的分词器，
+	// 所以这个差**随文本类型变化且变号**（+28 / +68 / +66 / −18）。
+	// 恒定只说明「该组文本类型下差值稳定」，**不说明存在固定前缀**。
+	//
+	// 差里混着两件事，wire 上分不开：上游的分词器口径差，与上游自己的
+	// 模板/注入差。上游自记的 prompt_tokens 才是权威总量。
+	UpstreamGap       int  `json:"upstreamGap"`
+	UpstreamGapStable bool `json:"upstreamGapStable"`
 }
 
 // ParseCaptures 读取 ctxpipe 录制的 JSONL。
@@ -274,18 +276,18 @@ func BuildReport(captures []Capture, source string) *Report {
 			}
 		}
 
-		// 服务端不可见开销：末次请求的差值，以及它是不是常数。
-		r.Summary.ServerSideTokens = last.UpstreamGap
-		r.Summary.ServerSideStable = serverSideStable(r.Requests)
+		// 上游计数 − 我们复算：末次请求的差值，以及它在该组请求内是否恒定。
+		r.Summary.UpstreamGap = last.UpstreamGap
+		r.Summary.UpstreamGapStable = upstreamGapStable(r.Requests)
 	}
 	return r
 }
 
-// serverSideStable 判断「上游自记 − 我们复算」在全部请求里是不是常数。
+// upstreamGapStable 判断「上游自记 − 我们复算」在全部请求里是不是常数。
 //
 // 至少要有两次带精确值的请求才谈得上「稳定」——
 // 一次只能说明那一次的差是多少，说不了它稳不稳。
-func serverSideStable(reqs []Request) bool {
+func upstreamGapStable(reqs []Request) bool {
 	first := 0
 	n := 0
 	for _, q := range reqs {

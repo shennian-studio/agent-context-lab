@@ -230,7 +230,7 @@ func renderWire(rep *wire.Report) {
 		fmt.Printf("  %-18s %8d %12d %9.1f%% %10d\n", c.Kind, c.Count, c.Chars, pct, c.Tokens)
 	}
 
-	fmt.Printf("\n  分词器 %s\n", rep.Tokenizer)
+	fmt.Printf("\n  分词器 %s（OpenAI 词表，对 OpenAI 模型精确；其他模型有偏差）\n", rep.Tokenizer)
 	fmt.Printf("  内容口径合计 %d token   消息模板口径 %d token   模板开销 %d\n",
 		last.ComponentTokens, last.LayoutTokens, last.LayoutTokens-last.ComponentTokens)
 	if last.TokensExact {
@@ -239,7 +239,7 @@ func renderWire(rep *wire.Report) {
 		if last.UpstreamGap != 0 {
 			fmt.Printf("  %s %+d token%s\n",
 				gapLabel(last.UpstreamGap), last.UpstreamGap,
-				serverSideNote(last.UpstreamGap, rep.Summary.ServerSideStable))
+				gapNote(last.UpstreamGap, rep.Summary.UpstreamGapStable))
 		}
 	}
 
@@ -296,21 +296,21 @@ func agreeText(ours, upstream int) string {
 	return fmt.Sprintf("上游比我们复算少 %d token（%+.2f%%）", -diff, pct)
 }
 
-// serverSideNote 解释「服务端不可见开销」这个差值怎么来的。
-func serverSideNote(gap int, stable bool) string {
+// gapNote 解释「上游计数 − 我们复算」这个差怎么来的。
+func gapNote(gap int, stable bool) string {
 	if gap <= 0 {
-		return "（负值：我们的模板口径比该通道严，上游自记反而更少）"
+		return "（负值：上游用的分词器比我们省，中文尤其明显）"
 	}
 	if stable {
-		return "（该组请求内恒定 —— 固定前缀：上游看到的比我们发出的多这么多）"
+		return "（该组文本下稳定；差的主因仍是上游的分词器与我们不同）"
 	}
-	return "（逐请求有波动 —— 含通道对工具定义/模板的另一套计费口径，我们在这部分少算）"
+	return "（逐请求波动：分词器口径差 + 上游模板/注入差，wire 上无法分开）"
 }
 
 // gapLabel 按差值正负给一个不误导的标签。
 func gapLabel(gap int) string {
 	if gap > 0 {
-		return "服务端不可见开销"
+		return "上游比 cl100k 多"
 	}
-	return "复算高于上游"
+	return "上游比 cl100k 少"
 }

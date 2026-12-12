@@ -22,7 +22,7 @@
 // 分词器按 chat 模板规则计算，不是硬编码的 0。这样录制到的响应里
 // prompt_tokens / completion_tokens 才是可用的精确值。
 //
-// 无需网络：BPE 词表内嵌在依赖里。
+// 词表不在依赖里：运行时从 openaipublic 拉取并缓存（见 internal/tokenizer）。
 package provider
 
 import (

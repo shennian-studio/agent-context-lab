@@ -4,7 +4,14 @@
 // wire 算出来的成分 token 之和，应当等于 provider 报出的 prompt_tokens。
 // 这是一条可验证的不变量——两边算法一致，差额只能是分词边界或模板细节。
 //
-// 用的是 OpenAI 官方的 cl100k_base BPE。词表内嵌在依赖里，无需联网。
+// 用的是 OpenAI 官方的 cl100k_base BPE。
+//
+// 词表**不是**内嵌在依赖里的：tiktoken-go 运行时从
+// openaipublic.blob.core.windows.net 拉取 cl100k_base.tiktoken，
+// 缓存在 /tmp/data-gym-cache。要完全离线，得另外引入 tiktoken-go-loader
+// 把词表打进二进制。
+//
+// 词表拿不到时 Count 退化为字符估算并返回 false——调用方据此标非精确。
 package tokenizer
 
 import (

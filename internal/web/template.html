@@ -107,7 +107,7 @@
 <div class="sub">
   来源 <code>{{.Report.Source}}</code> ·
   生成于 {{.Report.GeneratedAt}} ·
-  分词器 <code>{{.Report.Tokenizer}}</code>
+  分词器 <code>{{.Report.Tokenizer}}</code>（OpenAI 词表，对 OpenAI 模型精确；其他模型有偏差）
 </div>
 
 <div class="cards" id="cards"></div>
@@ -130,7 +130,7 @@ const COLORS = ['var(--c1)','var(--c2)','var(--c3)','var(--c4)','var(--c5)','var
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&','<':'<','>':'>','"':'"'}[c]));
 const num = n => (n ?? 0).toLocaleString('en-US');
 const pct = (p, t) => t ? (p / t * 100).toFixed(1) + '%' : '0.0%';
-const gapLabel = g => g > 0 ? '服务端不可见开销' : '复算高于上游';
+const gapLabel = g => g > 0 ? '上游比 cl100k 多' : '上游比 cl100k 少';
 const lastReq = REPORT.requests[REPORT.requests.length - 1];
 
 // ---------- 概览卡片 ----------
@@ -150,10 +150,10 @@ function renderCards() {
   ).join('') + (agree ? '' :
     `<div class="card"><div class="label">${esc(gapLabel(lastReq.upstreamGap ?? 0))}</div><div class="value warn">${num(lastReq.upstreamGap ?? 0)}</div><div class="note warn">${
       (lastReq.upstreamGap ?? 0) <= 0
-        ? '负值：我们的模板口径比该通道严，上游自记反而更少'
-        : REPORT.summary.serverSideStable
-          ? '上游自记 − 我们复算，恒定 = 固定前缀'
-          : '上游自记 − 我们复算（有波动：含通道对工具定义/模板的另一套计费口径）'
+        ? '负值：上游用的分词器比我们省，中文尤其明显'
+        : REPORT.summary.upstreamGapStable
+          ? '该组文本下稳定；差的主因仍是上游的分词器与我们不同'
+          : '逐请求波动：分词器口径差 + 上游模板/注入差，wire 上无法分开'
     }</div></div>`);
 }
 
