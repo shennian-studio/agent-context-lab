@@ -175,7 +175,7 @@ func (p *pipe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, p.target(r.URL), strings.NewReader(string(body)))
+	upReq, err := http.NewRequestWithContext(r.Context(), r.Method, p.target(r.URL), bytes.NewReader(body))
 	if err != nil {
 		http.Error(w, "build upstream request", http.StatusBadGateway)
 		return
@@ -187,11 +187,14 @@ func (p *pipe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	upReq.Host = p.upstream.Host
 
-	resp, err := p.client.Do(upReq)
+	resp, err := p.doUpstream(upReq)
 	if err != nil {
 		rec.Status = 502
 		p.write(rec)
-		http.Error(w, "upstream: "+err.Error(), http.StatusBadGateway)
+		// 不把 Go 错误串甩给宿主：那是给开发者看的，而且会打断宿主会话。
+		// 细节写进本地日志，宿主只看到一个稳定的 502。
+		log.Printf("ctxpipe upstream 失败: %v", err)
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
@@ -218,6 +221,33 @@ func (p *pipe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.Response = json.RawMessage(fmt.Sprintf("%q", buf.String()))
 	}
 	p.write(rec)
+}
+
+// doUpstream 发上游请求，传输层失败重试一次。
+//
+// 重试只针对「根本没拿到响应」的情况（连接失败、超时）。
+// 拿到 4xx/5xx 就直接返回——那是上游的答案，重试没有意义，
+// 还会把上游的限流账打穿。
+func (p *pipe) doUpstream(req *http.Request) (*http.Response, error) {
+	resp, err := p.client.Do(req)
+	if err == nil {
+		return resp, nil
+	}
+	first := err
+
+	// 重试需要重放 body：GetBody 由 http.NewRequestWithContext 对
+	// bytes.Reader 自动设置，这里直接用它。
+	if req.GetBody == nil {
+		return nil, first
+	}
+	body, gerr := req.GetBody()
+	if gerr != nil {
+		return nil, first
+	}
+	retry := req.Clone(req.Context())
+	retry.Body = body
+	log.Printf("ctxpipe upstream 传输失败，重试一次: %v", first)
+	return p.client.Do(retry)
 }
 
 func (p *pipe) target(u *url.URL) string {

@@ -280,12 +280,24 @@ rm -f "$PANEL"
 #
 # 基线用本次跑动开始时刻的标记文件：比"最近 N 分钟"精确——
 # 后者会把上一次跑的残留算到这次头上。
+#
+# 排除 agent.db*：那是**父会话自己的 session DB**。父会话在工具执行期间
+# 会流式落库，mtime 偶尔落进测试窗口——这不是沙箱漏，是守卫自己有缺陷。
+# 子进程带 --no-session，压根不创建 session DB（沙箱里只有 models.db 等），
+# 所以排除它不会掩盖真泄漏。
 echo ""
 echo "──────── 零残留校验 ────────"
-RESIDUE="$(find "$HOME/.omp" -newer "$SBX/start" -type f 2>/dev/null | head -5)"
+RESIDUE="$(find "$HOME/.omp" -newer "$SBX/start" -type f \
+            ! -name 'agent.db' ! -name 'agent.db-wal' ! -name 'agent.db-shm' 2>/dev/null | head -5)"
 if [ -n "$RESIDUE" ]; then
   echo "真实 ~/.omp 在测试期间被写入：" >&2
   echo "$RESIDUE" >&2
   fail "沙箱没兜住：真实 home 有残留"
 fi
 echo "OK  真实 home 零污染（~/.omp 未被写入）"
+
+# 正面证明 HOME 重定向生效：子进程的产物必须落在沙箱里。
+# 比"真实 home 没变化"的反面推断更强——它直接证明写去了哪。
+SBX_FILES="$(find "$SANDBOX_HOME" -type f 2>/dev/null | wc -l)"
+[ "$SBX_FILES" -gt 0 ] || fail "沙箱里没有任何产物：HOME 重定向没生效"
+echo "OK  子进程产物落在沙箱（$SBX_FILES 个文件在 $SANDBOX_HOME）"

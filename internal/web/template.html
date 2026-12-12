@@ -130,6 +130,7 @@ const COLORS = ['var(--c1)','var(--c2)','var(--c3)','var(--c4)','var(--c5)','var
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&','<':'<','>':'>','"':'"'}[c]));
 const num = n => (n ?? 0).toLocaleString('en-US');
 const pct = (p, t) => t ? (p / t * 100).toFixed(1) + '%' : '0.0%';
+const gapLabel = g => g > 0 ? '服务端不可见开销' : '复算高于上游';
 const lastReq = REPORT.requests[REPORT.requests.length - 1];
 
 // ---------- 概览卡片 ----------
@@ -147,7 +148,13 @@ function renderCards() {
   document.getElementById('cards').innerHTML = cards.map(([l, v, n]) =>
     `<div class="card"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`
   ).join('') + (agree ? '' :
-    `<div class="card"><div class="label">上游 vs 复算</div><div class="value warn">${num(lastReq.layoutTokens - lastReq.promptTokens)}</div><div class="note warn">token 差额</div></div>`);
+    `<div class="card"><div class="label">${esc(gapLabel(lastReq.upstreamGap ?? 0))}</div><div class="value warn">${num(lastReq.upstreamGap ?? 0)}</div><div class="note warn">${
+      (lastReq.upstreamGap ?? 0) <= 0
+        ? '负值：我们的模板口径比该通道严，上游自记反而更少'
+        : REPORT.summary.serverSideStable
+          ? '上游自记 − 我们复算，恒定 = 固定前缀'
+          : '上游自记 − 我们复算（有波动：含通道对工具定义/模板的另一套计费口径）'
+    }</div></div>`);
 }
 
 // ---------- 组成 ----------

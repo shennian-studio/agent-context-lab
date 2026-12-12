@@ -236,6 +236,11 @@ func renderWire(rep *wire.Report) {
 	if last.TokensExact {
 		fmt.Printf("  上游自记 prompt token %d —— 与复算%s\n",
 			last.PromptTokens, agreeText(last.LayoutTokens, last.PromptTokens))
+		if last.UpstreamGap != 0 {
+			fmt.Printf("  %s %+d token%s\n",
+				gapLabel(last.UpstreamGap), last.UpstreamGap,
+				serverSideNote(last.UpstreamGap, rep.Summary.ServerSideStable))
+		}
 	}
 
 	if len(last.Tools) > 0 {
@@ -273,14 +278,39 @@ func yesNo(b bool) string {
 	return "无"
 }
 
-// agreeText 说明复算结果与上游自记是否一致。
+// agreeText 说明复算结果与上游自记的差。
+//
+// 口径统一为「上游 − 我们」：正数是上游看到的更多。
 func agreeText(ours, upstream int) string {
 	if ours == upstream {
 		return "完全一致"
 	}
-	diff := ours - upstream
-	if diff > 0 {
-		return fmt.Sprintf("差 %d token（%+.2f%%）", diff, float64(diff)/float64(upstream)*100)
+	diff := upstream - ours
+	if upstream == 0 {
+		return fmt.Sprintf("上游自记 %d，我们复算 %d", upstream, ours)
 	}
-	return fmt.Sprintf("差 %d token（%+.2f%%）", diff, float64(diff)/float64(upstream)*100)
+	pct := float64(diff) / float64(upstream) * 100
+	if diff > 0 {
+		return fmt.Sprintf("上游比我们复算多 %d token（%+.2f%%）", diff, pct)
+	}
+	return fmt.Sprintf("上游比我们复算少 %d token（%+.2f%%）", -diff, pct)
+}
+
+// serverSideNote 解释「服务端不可见开销」这个差值怎么来的。
+func serverSideNote(gap int, stable bool) string {
+	if gap <= 0 {
+		return "（负值：我们的模板口径比该通道严，上游自记反而更少）"
+	}
+	if stable {
+		return "（该组请求内恒定 —— 固定前缀：上游看到的比我们发出的多这么多）"
+	}
+	return "（逐请求有波动 —— 含通道对工具定义/模板的另一套计费口径，我们在这部分少算）"
+}
+
+// gapLabel 按差值正负给一个不误导的标签。
+func gapLabel(gap int) string {
+	if gap > 0 {
+		return "服务端不可见开销"
+	}
+	return "复算高于上游"
 }

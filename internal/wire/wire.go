@@ -80,6 +80,22 @@ type Request struct {
 	ImageTokens      int `json:"imageTokens"`
 	AudioTokens      int `json:"audioTokens"`
 	ReasoningTokens  int `json:"reasoningTokens"`
+
+	// TotalInputTokens 是这次调用的总输入量，按协议口径统一。
+	// OpenAI 的 prompt_tokens 已含缓存；Anthropic 的 input_tokens 不含，
+	// 已在 usageDetails 里按协议对齐——直接拿 prompt_tokens 当分母会算错命中率。
+	TotalInputTokens int `json:"totalInputTokens"`
+
+	// UpstreamGap 是「上游自记」减「我们复算」的 token 差。
+	//
+	// 正数：上游看到的比我们发出的多——差额是**我们观测不到的服务端开销**
+	//       （中转/上游注入的系统提示词、通道模板等）。
+	// 负数：我们的模板口径比上游还高——我们的模板假设比该通道严。
+	//
+	// 实测：同一通道内这个差值是**常数**（agnes 通道 +65 token/请求，
+	// 与内容长度无关），所以它能被单独测出来并标出来，
+	// 而不是混进「复算不一致」里。
+	UpstreamGap int `json:"upstreamGap"`
 }
 
 // Report 是一次录制会话的汇总。
@@ -106,6 +122,18 @@ type Summary struct {
 	ToolCount       int         `json:"toolCount"`
 	TotalTokens     int         `json:"totalTokens"`
 	ToolUsage       []ToolUsage `json:"toolUsage"`
+
+	// 服务端不可见开销。
+	//
+	// ServerSideTokens 是末次请求的「上游自记 − 我们复算」差值。
+	// ServerSideStable 表示这个差值在全部请求里**是常数**——
+	// 这是「固定的服务端前缀（注入的系统提示词 / 通道模板）」的签名。
+	//
+	// 实测：agnes 通道上恒为 +65，与内容长度无关；
+	// 同一时刻复算与上游记账「差 0」的结论只在 mock 上成立，
+	// 因为 mock 与分析器共用同一套分词与模板。
+	ServerSideTokens int  `json:"serverSideTokens"`
+	ServerSideStable bool `json:"serverSideStable"`
 }
 
 // ParseCaptures 读取 ctxpipe 录制的 JSONL。
@@ -186,12 +214,13 @@ func BuildReport(captures []Capture, source string) *Report {
 		}
 		// usage 的分项：缓存命中、图片、音频、推理。
 		// 如实搬运上游记的账，分析器不推算。
-		ub := usageDetails(c.Response)
+		ub := usageDetails(c.Response, c.Protocol)
 		req.CachedTokens = ub.CachedTokens
 		req.CacheWriteTokens = ub.CacheWriteTokens
 		req.ImageTokens = ub.ImageTokens
 		req.AudioTokens = ub.AudioTokens
 		req.ReasoningTokens = ub.ReasoningTokens
+		req.TotalInputTokens = ub.TotalInputTokens
 		// 两套 token 口径：
 		//   ComponentTokens —— 内容口径：各成分内容相加，回答「上下文里装了什么」
 		//   LayoutTokens    —— 消息模板口径：每条消息固定开销 + 完整 tool_calls
@@ -199,6 +228,10 @@ func BuildReport(captures []Capture, source string) *Report {
 		// 两者之差是模板开销（每条消息 3 token + tool_calls 包装结构）。
 		req.ComponentTokens = compTokens
 		req.LayoutTokens = layoutTokensOf(c)
+		// 上游看到的 − 我们复算的差。只在两边都有精确值时才算。
+		if req.TokensExact && req.LayoutTokens > 0 {
+			req.UpstreamGap = req.PromptTokens - req.LayoutTokens
+		}
 
 		allEvents = append(allEvents, events...)
 		models[c.Model] = true
@@ -240,8 +273,33 @@ func BuildReport(captures []Capture, source string) *Report {
 				r.Summary.PeakTokens = q.PromptTokens
 			}
 		}
+
+		// 服务端不可见开销：末次请求的差值，以及它是不是常数。
+		r.Summary.ServerSideTokens = last.UpstreamGap
+		r.Summary.ServerSideStable = serverSideStable(r.Requests)
 	}
 	return r
+}
+
+// serverSideStable 判断「上游自记 − 我们复算」在全部请求里是不是常数。
+//
+// 至少要有两次带精确值的请求才谈得上「稳定」——
+// 一次只能说明那一次的差是多少，说不了它稳不稳。
+func serverSideStable(reqs []Request) bool {
+	first := 0
+	n := 0
+	for _, q := range reqs {
+		if !q.TokensExact || q.LayoutTokens == 0 {
+			continue
+		}
+		if n == 0 {
+			first = q.UpstreamGap
+		} else if q.UpstreamGap != first {
+			return false
+		}
+		n++
+	}
+	return n >= 2
 }
 
 // analyze 按协议拆解一次请求。
@@ -654,6 +712,15 @@ type usageBreakdown struct {
 	ImageTokens      int
 	AudioTokens      int
 	ReasoningTokens  int
+
+	// TotalInputTokens 是「这次调用的总输入量」，按协议口径算。
+	//
+	// 两套协议的口径不一样，不统一就会算出错的命中率：
+	//   - OpenAI Chat / Responses：prompt_tokens / input_tokens 已经含缓存部分，
+	//     总输入就是它本身。
+	//   - Anthropic：input_tokens 只算「没命中缓存的增量」，
+	//     缓存读与缓存写都要另加。
+	TotalInputTokens int
 }
 
 // usageDetails 从响应里提取分项计量。
@@ -664,7 +731,7 @@ type usageBreakdown struct {
 //   - Anthropic：cache_read_input_tokens / cache_creation_input_tokens
 //
 // 找不到就是零值——上游没报的东西，分析器不编。
-func usageDetails(resp json.RawMessage) usageBreakdown {
+func usageDetails(resp json.RawMessage, protocol string) usageBreakdown {
 	var out usageBreakdown
 	if len(resp) == 0 {
 		return out
@@ -720,6 +787,15 @@ func usageDetails(resp json.RawMessage) usageBreakdown {
 	// Anthropic
 	out.CachedTokens = maxInt(out.CachedTokens, intOf(m["cache_read_input_tokens"]))
 	out.CacheWriteTokens = maxInt(out.CacheWriteTokens, intOf(m["cache_creation_input_tokens"]))
+
+	// 总输入量按协议口径算——两套协议对 input_tokens 的定义不同。
+	it, _ := usagePromptTokens(m)
+	if protocol == "anthropic" {
+		// Anthropic 的 input_tokens 不含缓存部分，要自己加回去。
+		out.TotalInputTokens = it + out.CachedTokens + out.CacheWriteTokens
+	} else {
+		out.TotalInputTokens = it
+	}
 
 	return out
 }
