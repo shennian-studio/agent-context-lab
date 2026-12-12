@@ -130,13 +130,28 @@ const COLORS = ['var(--c1)','var(--c2)','var(--c3)','var(--c4)','var(--c5)','var
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&','<':'<','>':'>','"':'"'}[c]));
 const num = n => (n ?? 0).toLocaleString('en-US');
 const pct = (p, t) => t ? (p / t * 100).toFixed(1) + '%' : '0.0%';
-const gapLabel = g => g > 0 ? '上游比 cl100k 多' : '上游比 cl100k 少';
 const lastReq = REPORT.requests[REPORT.requests.length - 1];
+
+// 成分 token 的口径说明。
+//
+// 总量以上游自记为准——那是权威值。成分的 token 是按 cl100k 逐段分词
+// 得到的**量**，用来比较各部分谁大谁小，不等于该部分在模型眼里的真实计数。
+function tokenNote() {
+  if (!lastReq.tokensExact) {
+    return `上游未返回 usage，总量不可得。下表 token 按 ${REPORT.tokenizer} 逐段分词，是成分体量的参考。`;
+  }
+  const up = lastReq.promptTokens ?? 0;
+  if (up === lastReq.layoutTokens) {
+    return `上游自记 prompt token ${num(up)}，与我们复算完全一致。下表 token 按 ${REPORT.tokenizer} 逐段分词得出，不是字符折算。`;
+  }
+  const d = up - lastReq.layoutTokens;
+  const ds = d > 0 ? '+' + num(d) : num(d);
+  return `上游自记 prompt token ${num(up)}（权威总量）；我们按 ${REPORT.tokenizer} 复算 ${num(lastReq.layoutTokens)}，相差 ${ds}。差的主因是上游用了自己的分词器。`;
+}
 
 // ---------- 概览卡片 ----------
 function renderCards() {
   const s = REPORT.summary;
-  const agree = lastReq.tokensExact && lastReq.layoutTokens === lastReq.promptTokens;
   const cards = [
     ['请求', num(s.requests), s.models.join(', ') + ' · ' + s.protocols.join(', ')],
     ['末次 prompt token', num(s.finalTokens), s.tokensExact ? '上游自记，精确' : '上游未返回 usage'],
@@ -147,14 +162,7 @@ function renderCards() {
   ];
   document.getElementById('cards').innerHTML = cards.map(([l, v, n]) =>
     `<div class="card"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`
-  ).join('') + (agree ? '' :
-    `<div class="card"><div class="label">${esc(gapLabel(lastReq.upstreamGap ?? 0))}</div><div class="value warn">${num(lastReq.upstreamGap ?? 0)}</div><div class="note warn">${
-      (lastReq.upstreamGap ?? 0) <= 0
-        ? '负值：上游用的分词器比我们省，中文尤其明显'
-        : REPORT.summary.upstreamGapStable
-          ? '该组文本下稳定；差的主因仍是上游的分词器与我们不同'
-          : '逐请求波动：分词器口径差 + 上游模板/注入差，wire 上无法分开'
-    }</div></div>`);
+  ).join('');
 }
 
 // ---------- 组成 ----------
@@ -183,8 +191,7 @@ function renderComposition() {
       <tbody>${rows}</tbody>
     </table>
     <p class="sub" style="margin-top:12px">
-      token 由 ${esc(REPORT.tokenizer)} 精确分词得出，不是字符折算。
-      上游自记 prompt token ${num(lastReq.promptTokens)}，复算 ${num(lastReq.layoutTokens)}。
+      ${esc(tokenNote())}
     </p>`;
 }
 

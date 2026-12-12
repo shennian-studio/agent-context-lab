@@ -230,17 +230,12 @@ func renderWire(rep *wire.Report) {
 		fmt.Printf("  %-18s %8d %12d %9.1f%% %10d\n", c.Kind, c.Count, c.Chars, pct, c.Tokens)
 	}
 
-	fmt.Printf("\n  分词器 %s（OpenAI 词表，对 OpenAI 模型精确；其他模型有偏差）\n", rep.Tokenizer)
+	fmt.Printf("\n  分词器 %s（成分 token 的口径；上游自记的 prompt token 才是权威总量）\n", rep.Tokenizer)
 	fmt.Printf("  内容口径合计 %d token   消息模板口径 %d token   模板开销 %d\n",
 		last.ComponentTokens, last.LayoutTokens, last.LayoutTokens-last.ComponentTokens)
 	if last.TokensExact {
-		fmt.Printf("  上游自记 prompt token %d —— 与复算%s\n",
+		fmt.Printf("  上游自记 prompt token %d —— %s\n",
 			last.PromptTokens, agreeText(last.LayoutTokens, last.PromptTokens))
-		if last.UpstreamGap != 0 {
-			fmt.Printf("  %s %+d token%s\n",
-				gapLabel(last.UpstreamGap), last.UpstreamGap,
-				gapNote(last.UpstreamGap, rep.Summary.UpstreamGapStable))
-		}
 	}
 
 	if len(last.Tools) > 0 {
@@ -278,39 +273,21 @@ func yesNo(b bool) string {
 	return "无"
 }
 
-// agreeText 说明复算结果与上游自记的差。
+// agreeText 说明上游自记与我们复算的差。
 //
-// 口径统一为「上游 − 我们」：正数是上游看到的更多。
+// 上游自记是权威总量；我们复算的是 cl100k 口径的量。
+// 差的主因是上游用了自己的分词器——不是「服务端开销」，也不是精度缺陷。
 func agreeText(ours, upstream int) string {
 	if ours == upstream {
-		return "完全一致"
+		return "与我们复算完全一致"
 	}
 	diff := upstream - ours
 	if upstream == 0 {
-		return fmt.Sprintf("上游自记 %d，我们复算 %d", upstream, ours)
+		return fmt.Sprintf("我们复算 %d", ours)
 	}
 	pct := float64(diff) / float64(upstream) * 100
 	if diff > 0 {
-		return fmt.Sprintf("上游比我们复算多 %d token（%+.2f%%）", diff, pct)
+		return fmt.Sprintf("我们复算少 %d token（%+.2f%%）——差的主因是上游用了自己的分词器", diff, pct)
 	}
-	return fmt.Sprintf("上游比我们复算少 %d token（%+.2f%%）", -diff, pct)
-}
-
-// gapNote 解释「上游计数 − 我们复算」这个差怎么来的。
-func gapNote(gap int, stable bool) string {
-	if gap <= 0 {
-		return "（负值：上游用的分词器比我们省，中文尤其明显）"
-	}
-	if stable {
-		return "（该组文本下稳定；差的主因仍是上游的分词器与我们不同）"
-	}
-	return "（逐请求波动：分词器口径差 + 上游模板/注入差，wire 上无法分开）"
-}
-
-// gapLabel 按差值正负给一个不误导的标签。
-func gapLabel(gap int) string {
-	if gap > 0 {
-		return "上游比 cl100k 多"
-	}
-	return "上游比 cl100k 少"
+	return fmt.Sprintf("我们复算多 %d token（%+.2f%%）——差的主因是上游用了自己的分词器", -diff, pct)
 }
