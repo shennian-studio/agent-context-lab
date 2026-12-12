@@ -73,76 +73,45 @@
 **不变量的对照组是 mock 供应商。** mock 与分析器共用同一套分词与模板，所以差 0 是必然的；
 它证明的是「我们的复算和我们的分词实现自洽」，不是「和真实上游一致」。
 
-换真实上游实测（`scripts/real-upstream-e2e.sh`，agnes 通道）：
-
-| 探针 | 上游自记 | 我们 cl100k 复算 | 差 | 上游/我们 |
-|---|---|---|---|---|
-| chat · 中文 | 124 | 96 | **+28** | 1.29 |
-| chat · 英文散文 | 117 | 49 | **+68** | 2.39 |
-| chat · 中英混排 | 155 | 89 | **+66** | 1.74 |
-| responses · 混排长文 | 422 | 440 | **−18** | 0.96 |
-| anthropic · 混排长文 | 422 | 440 | **−18** | 0.96 |
-| chat · 混排 + 工具定义 | 621 | 522 | **+99** | 1.19 |
-
-**上游用的不是 cl100k_base，是它自己的分词器。** 差值随文本类型变化且**变号**
-（+28 / +68 / +66 / −18），所以主因是**分词器口径差**，不是「服务端注入的固定前缀」。
+**后者本来就不该成立——各家上游用自己的词表。** 这不是缺陷，是各家的事实。
 
 我们用的是 OpenAI 官方的 `cl100k_base` 词表——`github.com/pkoukk/tiktoken-go`，
 运行时从 `openaipublic.blob.core.windows.net` 拉取并缓存在 `/tmp/data-gym-cache`。
 **没有离线 loader**（`go.mod` 里没有 `tiktoken-go-loader`）：首次使用要联网；
 拿不到词表时 `Count` 退化为 `len(s)/4+1` 的字符估算并返回 `false`，调用方据此标非精确。
 
-所以口径必须分层说清：
+### 口径分层
 
-| | 含义 | 可靠性 |
+| | 含义 | 性质 |
 |---|---|---|
-| **上游自记 `prompt_tokens`** | 上游自己记的总量 | **权威**（上游报了的时候）——这就是用户要的「是多少 token」 |
-| **我们复算（cl100k 口径）** | 我们发出的上下文，按 cl100k 逐段分词 | 只用来比较各成分谁大谁小，不冒充模型眼里的真实计数 |
-| **`upstreamGap`** | 上游自记 − 我们复算 | 分词器口径差 + 上游模板/注入差，**wire 上无法分开**。只作记录，不当指标展示 |
+| **上游自记 `prompt_tokens`** | 上游自己记的总量 | **权威、精确、免费、已在录**——这就是用户要的「是多少 token」 |
+| **成分占比（字符）** | 请求体里各成分的字符数占比 | **精确**，且与上游用什么分词器无关 |
+| **成分 token（cl100k）** | 按 cl100k 逐段分词的各成分 token | 只用于横向比较各成分体量，**不代表模型眼里的真实计数** |
 
-报告字段：
+「字符 × 系数 = token」一律禁止——那是折算，不是计量。
 
-- `Request.upstreamGap` —— 每次请求的 `上游自记 − 我们复算`
+### 不维护分词器映射
 
-> **踩过的坑**：早期用 `"hello world "` **重复填充**做探针，得出「差值恒定 +65、分词器与我们一致、
-> +65 是注入的固定前缀」的结论。**那是假的**——重复英文在几乎任何 BPE 下都切得一样，
-> 两套分词器碰巧一致，把可变部分测成了 0，只剩恒定部分。
-> 换成多样文本后差值立刻变号。**测分词器口径必须用多样文本**——
-> `scripts/real-upstream-e2e.sh` 现在就用中文/英文/混排三组探针守住这条。
+**各家上游用自己的词表，词表还随模型版本变。这张表永远追不上。**
 
-### 我们不接各家 tokenizer
+- 上游每次响应都自带 `usage.prompt_tokens`——**每接一家新 provider，它都会用它自己那套口径报数**。
+  总量不需要校准，也就不存在「要校准」这回事。
+- 官方 count 端点只有四家，且**全都只返回总量、没有成分拆分**——接了只是把上游已报过的数再算一遍：
 
-调研结论（本机实测 + 公开项目源码）：
+  | 厂商 | 端点 |
+  |---|---|
+  | Anthropic | `POST /v1/messages/count_tokens` |
+  | Gemini | `POST /v1beta/models/{model}:countTokens` |
+  | OpenAI | `POST /v1/responses/input_tokens` |
+  | Mistral | `POST /v1/responses/input_tokens` |
 
-| | 做法 |
-|---|---|
-| **omp / pi** | **唯一**内嵌真词表的 agent 项目——10 套词表（cl100k / o200k / Claude×4 / Qwen3 / DeepSeekV3 / KimiK2 / GLM5），per-model 注册表，未知模型回退 o200k。它是宿主，要拿 token 数触发压缩，所以值得背这 101MB |
-| **dsh-context / DeepSeek DSH / billion-context / OpenCode / OpenClaw / Agent OS / 9router / one-api / new-api** | 字符密度估算（`字符÷4`，或 CJK 按 1 token/字分档），标注为估算 |
-| **Archestra / llama.cpp UI** | 接了真分词器，但那是应用侧产品，不是观测台 |
+- 公开生态里只有 **omp / pi** 内嵌真词表（10 套词表，per-model 注册表，未知模型回退 o200k）。
+  它是宿主，要拿 token 数触发压缩，所以值得背那 101MB。观测台没有这个需求——
+  我们不做任何基于 token 数的决策。其余项目（dsh-context / DeepSeek DSH / billion-context /
+  OpenCode / OpenClaw / Agent OS / 9router / one-api / new-api）全走字符密度估算。
 
-官方 count 端点只有四家，且**全都只返回总量、没有成分拆分**：
-
-| 厂商 | 端点 |
-|---|---|
-| Anthropic | `POST /v1/messages/count_tokens` |
-| Gemini | `POST /v1beta/models/{model}:countTokens` |
-| OpenAI | `POST /v1/responses/input_tokens` |
-| Mistral | `POST /v1/responses/input_tokens` |
-
-**所以不接。** 接了也只能把总量再算一遍（上游已经报了），成分仍然得靠本地分词器——
-而我们缺的正是「本地那套词表」。引入 10 套词表要背 101MB 依赖，换来的收益是
-「成分占比再准一点」，不值得。
-
-实测 cl100k 与真上游（Qwen3）的差异**只出在中文**：
-
-| 成分 | 字符占比 | cl100k 占比 | 真上游占比 |
-|---|---|---|---|
-| 中文正文 | 15.4% | 51.7% | **38.0%** |
-| 英文正文 | 39.3% | 20.7% | **26.6%** |
-| 工具 JSON | 45.3% | 27.5% | **35.4%** |
-
-cl100k 占比离真相 13.7pp，字符占比离真相 22.6pp——**退到字符口径更不准，不是更准**。
-而真实场景里工具定义常占 90%+，那部分 cl100k 与上游完全一致。
+**结论：不引入各家词表依赖、不建 model→tokenizer 映射、不对真实上游做分词器对账。**
+字符是请求体里客观存在的量，不依赖任何一家的词表——**用它量结构**。
 
 另有一条独立的口径修正：OpenAI 的 `prompt_tokens` 已含缓存，Anthropic 的 `input_tokens` 不含。
 总输入量按协议对齐（`usageDetails(resp, protocol)`），否则缓存命中率会算错。
@@ -338,28 +307,6 @@ OK  4 次请求，复算与上游记账全部一致
 ```
 
 mock 供应商是本地真模型服务——不花钱、不依赖真 provider，可反复跑。
-
-### 真实上游线：对账（不默认跑）
-
-```bash
-scripts/real-upstream-e2e.sh
-```
-
-对真实上游打六个探针（chat 中文 / chat 英文 / chat 混排 / responses / anthropic / 带工具），
-录下请求体，跑 `ctxlab wire` 对账，打印「上游自记 − 我们复算」与两者比值。
-
-断言的是**差值随文本类型变化**——这正是「上游用的不是 cl100k_base」的证据。
-不断言差值为 0（上游用别的分词器，差 0 不可能）；若哪天差值对所有文本都相同，
-脚本会红并提示「上游可能已改用 cl100k_base」。
-
-探针文本必须多样。用重复填充会得到「差值恒定」的假象——
-重复英文在几乎任何 BPE 下都切得一样，把可变部分测成 0。
-
-纪律（见 [`AGENTS.md`](../AGENTS.md)）：
-
-- 只测 `agnes-3.0-flash`，脚本拒绝其他 model id
-- key 只在运行时从 `~/.omp/agent/models.yml` 读进内存：不落盘、不进 argv、不打印
-- 不断言差值为 0
 
 ## 边界
 

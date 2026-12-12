@@ -85,18 +85,6 @@ type Request struct {
 	// OpenAI 的 prompt_tokens 已含缓存；Anthropic 的 input_tokens 不含，
 	// 已在 usageDetails 里按协议对齐——直接拿 prompt_tokens 当分母会算错命中率。
 	TotalInputTokens int `json:"totalInputTokens"`
-
-	// UpstreamGap 是「上游自记」减「我们复算（cl100k 口径）」的 token 差。
-	//
-	// 正数：上游数的比我们的多。
-	// 负数：上游数的比我们的少。
-	//
-	// 实测：真实上游用的不是 cl100k_base，是它自己的分词器，
-	// 所以这个差**随文本类型变化且变号**（+28 / +68 / +66 / −18）。
-	// 差里混着两件事，wire 上分不开：上游的分词器口径差，与上游自己的
-	// 模板/注入差。**上游自记的 prompt_tokens 才是权威总量**，
-	// 这个字段只是记录口径差，不是「服务端开销」。
-	UpstreamGap int `json:"upstreamGap"`
 }
 
 // Report 是一次录制会话的汇总。
@@ -217,10 +205,6 @@ func BuildReport(captures []Capture, source string) *Report {
 		// 两者之差是模板开销（每条消息 3 token + tool_calls 包装结构）。
 		req.ComponentTokens = compTokens
 		req.LayoutTokens = layoutTokensOf(c)
-		// 上游看到的 − 我们复算的差。只在两边都有精确值时才算。
-		if req.TokensExact && req.LayoutTokens > 0 {
-			req.UpstreamGap = req.PromptTokens - req.LayoutTokens
-		}
 
 		allEvents = append(allEvents, events...)
 		models[c.Model] = true

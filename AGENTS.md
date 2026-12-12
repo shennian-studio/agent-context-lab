@@ -5,10 +5,10 @@
 
 ## 真上游测试
 
-- **测上游只用 `agnes-3.0-flash`。不要测 deepseek。**
-  （`agnes` 的真实 model id 是 `agnes-3.0-flash`；`agnes` / `agnes-flash` / `agnes-1` 这些不存在，会报 `model_not_found`。）
-- 默认回归线是 **mock**，不花钱、不碰真实流量：`scripts/capability-e2e.sh` / `scripts/protocol-e2e.sh` / `scripts/mock-e2e.sh`。
-- 要对真实上游跑一次，显式执行：`scripts/real-upstream-e2e.sh`。它只读 `~/.omp/agent/models.yml` 里的 baseURL 与 key，**key 不落盘、不打印**。
+- **默认回归线是 mock**，不花钱、不碰真实流量：`scripts/capability-e2e.sh` / `scripts/protocol-e2e.sh` / `scripts/mock-e2e.sh`。
+- **不对真实上游做分词器对账。** 上游每次响应都自带 `usage.prompt_tokens`，
+  每接一家新 provider 它都会用它自己那套口径报数——总量不需要校准。
+  见下面「token 口径」。
 
 ## 凭证
 
@@ -25,19 +25,35 @@
 ## token 口径
 
 **只报数，不管数。** 我们是只读观测台：不算预算、不设阈值、不告警、不触发压缩、不算定价。
-「管理 token 数量」是宿主（omp 自己管压缩）的职责。**本项目要的只是「是多少 token」。**
+「管理 token 数量」是宿主（omp 自己管压缩）的职责。**本项目要研究的是上下文结构。**
 
-- **总量用上游自记值**（`usage.prompt_tokens` / `input_tokens`）。上游报了就是权威值，
-  免费且已在录——**不需要自己算**。上游没报才退回复算，并明确标「token 未计」。
-- **成分的 token 用 cl100k_base 逐段真分词**，不是「字符 × 系数 = token」——
-  那个一律禁止。cl100k 只用来比较各成分谁大谁小，不冒充模型眼里的真实计数。
-- **不接各家 tokenizer。** 实测 cl100k 与真上游（Qwen3）在**英文与 JSON 上完全一致**，
-  差异只出在中文（1.05 vs 0.60 token/字）。公开生态里也只有 omp 内嵌真词表
-  （因为它是宿主，要拿 token 数触发压缩）；官方 count 端点只有 Anthropic / Gemini /
-  OpenAI / Mistral 四家，**且全都只返回总量、没有成分拆分**。
-- **不因为口径差引入新机制。** 差值只作记录（`Request.upstreamGap`），不当成指标展示。
-- **测分词器口径必须用多样文本**（中文/英文/混排）。用重复填充会得到「差值恒定」的假象——
-  重复英文在几乎任何 BPE 下都切得一样，把可变部分测成了 0。
+### 硬约束：不维护分词器映射
+
+- **禁止建立或维护「model → tokenizer」映射表。** 各家上游用自己的词表，
+  词表还会随模型版本变——这张表永远追不上，只会腐烂。
+- **禁止对真实上游做分词器对账/校准。** 上游每次响应都自带 `usage.prompt_tokens`，
+  **每接一家新 provider 它都会用它自己那套口径报数**。总量不需要校准，
+  也就不存在「要校准」这回事。
+- **禁止引入各家词表依赖**（不内嵌 Qwen3 / DeepSeek / Claude 等词表，
+  不依赖外部 tokenizer 包）。官方 count 端点（Anthropic / Gemini / OpenAI / Mistral）
+  也全都只返回总量、没有成分拆分——接了也没用。
+
+### 我们实际怎么算
+
+| 量 | 来源 | 性质 |
+|---|---|---|
+| **总量 token** | 上游 `usage.prompt_tokens` / `input_tokens` | **权威、精确、免费、已在录**。上游没报就标「token 未计」 |
+| **成分占比** | 请求体的**字符数** | **精确**，且与上游用什么分词器无关 |
+| **成分 token** | cl100k 逐段分词 | 只用于横向比较各成分体量，**不代表模型眼里的真实计数** |
+
+「字符 × 系数 = token」一律禁止——那是折算，不是计量。
+cl100k 只做一件事：把各成分的体量放到同一把尺子上比大小。
+
+### 为什么这么定
+
+字符是请求体里客观存在的量，**不依赖任何一家的词表**——所以它是「结构」，
+而 token 数是「各家自己的账」。本项目研究结构，量体量用字符；
+需要跟模型窗口对话时，用上游自记的那个总数。
 
 ## 测试纪律
 

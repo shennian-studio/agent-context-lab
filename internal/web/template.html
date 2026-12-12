@@ -107,7 +107,7 @@
 <div class="sub">
   来源 <code>{{.Report.Source}}</code> ·
   生成于 {{.Report.GeneratedAt}} ·
-  分词器 <code>{{.Report.Tokenizer}}</code>（OpenAI 词表，对 OpenAI 模型精确；其他模型有偏差）
+  成分占比按字符算；token 列按 <code>{{.Report.Tokenizer}}</code> 分词，仅供横向比较
 </div>
 
 <div class="cards" id="cards"></div>
@@ -132,21 +132,16 @@ const num = n => (n ?? 0).toLocaleString('en-US');
 const pct = (p, t) => t ? (p / t * 100).toFixed(1) + '%' : '0.0%';
 const lastReq = REPORT.requests[REPORT.requests.length - 1];
 
-// 成分 token 的口径说明。
+// 口径说明。
 //
-// 总量以上游自记为准——那是权威值。成分的 token 是按 cl100k 逐段分词
-// 得到的**量**，用来比较各部分谁大谁小，不等于该部分在模型眼里的真实计数。
-function tokenNote() {
-  if (!lastReq.tokensExact) {
-    return `上游未返回 usage，总量不可得。下表 token 按 ${REPORT.tokenizer} 逐段分词，是成分体量的参考。`;
-  }
-  const up = lastReq.promptTokens ?? 0;
-  if (up === lastReq.layoutTokens) {
-    return `上游自记 prompt token ${num(up)}，与我们复算完全一致。下表 token 按 ${REPORT.tokenizer} 逐段分词得出，不是字符折算。`;
-  }
-  const d = up - lastReq.layoutTokens;
-  const ds = d > 0 ? '+' + num(d) : num(d);
-  return `上游自记 prompt token ${num(up)}（权威总量）；我们按 ${REPORT.tokenizer} 复算 ${num(lastReq.layoutTokens)}，相差 ${ds}。差的主因是上游用了自己的分词器。`;
+// 成分占比按**字符**算——字符是请求体里客观存在的量，与上游用什么
+// 分词器无关。token 列按 cl100k 分词，只用来横向比较各成分的体量，
+// 不代表模型眼里的真实计数（各家上游用自己的词表）。
+function structureNote() {
+  const up = lastReq.tokensExact
+    ? `上游自记 prompt token ${num(lastReq.promptTokens)}（权威总量）。`
+    : '上游未返回 usage，总量不可得。';
+  return `${up}成分占比按字符算；token 列按 ${REPORT.tokenizer} 分词，只用于横向比较各成分体量。`;
 }
 
 // ---------- 概览卡片 ----------
@@ -169,7 +164,6 @@ function renderCards() {
 function renderComposition() {
   const comps = lastReq.components;
   const totalChars = comps.reduce((a, c) => a + c.chars, 0);
-  const totalTokens = comps.reduce((a, c) => a + c.tokens, 0);
   let bar = comps.map((c, i) =>
     `<span style="width:${pct(c.chars, totalChars)};background:${COLORS[i % COLORS.length]}" title="${esc(c.kind)} ${pct(c.chars, totalChars)}"></span>`
   ).join('');
@@ -181,17 +175,17 @@ function renderComposition() {
   const rows = comps.map((c, i) =>
     `<tr><td><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${esc(c.kind)}</td>
      <td>${num(c.count)}</td><td>${num(c.chars)}</td><td>${pct(c.chars, totalChars)}</td>
-     <td>${num(c.tokens)}</td><td>${pct(c.tokens, totalTokens)}</td></tr>`).join('');
+     <td>${num(c.tokens)}</td></tr>`).join('');
 
   document.getElementById('panel-composition').innerHTML = `
     <div class="bar">${bar}</div>
     <div class="legend">${legend}</div>
     <table style="margin-top:18px">
-      <thead><tr><th>成分</th><th>条目</th><th>字符</th><th>字符占比</th><th>token</th><th>token 占比</th></tr></thead>
+      <thead><tr><th>成分</th><th>条目</th><th>字符</th><th>字符占比</th><th>token</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <p class="sub" style="margin-top:12px">
-      ${esc(tokenNote())}
+      ${esc(structureNote())}
     </p>`;
 }
 
