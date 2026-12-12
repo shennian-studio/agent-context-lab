@@ -175,7 +175,9 @@ function renderComposition() {
   const rows = comps.map((c, i) =>
     `<tr><td><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${esc(c.kind)}</td>
      <td>${num(c.count)}</td><td>${num(c.chars)}</td><td>${pct(c.chars, totalChars)}</td>
-     <td>${num(c.tokens)}</td></tr>`).join('');
+     <td>${num(c.tokens)}${c.exact ? '' : ' <span class="muted" title="按各自规则估算，非分词结果">~</span>'}</td></tr>`).join('');
+
+  const inexact = comps.filter(c => !c.exact).map(c => c.kind);
 
   document.getElementById('panel-composition').innerHTML = `
     <div class="bar">${bar}</div>
@@ -185,7 +187,7 @@ function renderComposition() {
       <tbody>${rows}</tbody>
     </table>
     <p class="sub" style="margin-top:12px">
-      ${esc(structureNote())}
+      ${esc(structureNote())}${inexact.length ? ` 带 ~ 的成分（${esc(inexact.join('、'))}）不是分词结果——按各自规则估算。` : ''}
     </p>`;
 }
 

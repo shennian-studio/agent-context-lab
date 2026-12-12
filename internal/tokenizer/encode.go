@@ -13,10 +13,7 @@ func Encode(s string) ([]string, bool) {
 	if s == "" {
 		return nil, true
 	}
-	e, ok := load()
-	if !ok {
-		return nil, false
-	}
+	e := load()
 	ids := e.Encode(s, nil, nil)
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {

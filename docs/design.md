@@ -75,10 +75,19 @@
 
 **后者本来就不该成立——各家上游用自己的词表。** 这不是缺陷，是各家的事实。
 
-我们用的是 OpenAI 官方的 `cl100k_base` 词表——`github.com/pkoukk/tiktoken-go`，
-运行时从 `openaipublic.blob.core.windows.net` 拉取并缓存在 `/tmp/data-gym-cache`。
-**没有离线 loader**（`go.mod` 里没有 `tiktoken-go-loader`）：首次使用要联网；
-拿不到词表时 `Count` 退化为 `len(s)/4+1` 的字符估算并返回 `false`，调用方据此标非精确。
+我们用的是 OpenAI 官方的 `cl100k_base` 词表——**编译期内嵌在二进制里**
+（`internal/tokenizer/data/cl100k_base.tiktoken`，100256 行，
+sha256 `223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7`）。
+不联网、不写 `/tmp/data-gym-cache`、不依赖 `tiktoken-go-loader`——
+装上就能用，断网也能用，同一份词表在每台机器上结果一致。
+
+词表通过 `tiktoken.SetBpeLoader` 钩子注入，pattern 与特殊 token 仍走上游实现——
+不复制、不重写 BPE 规则，只换掉「词表从哪来」这一件事。
+
+**`Count` 没有降级路径。** 词表是编译期常量，拿不到就是二进制损坏（构建问题），
+直接 panic。旧版本有「词表拿不到 → 退化成 `len(s)/4+1` 字符估算」的降级，
+会在断网时把估算值当成分 token 显示出来——**已删除**：
+折算不是计量，见 [`AGENTS.md`](../AGENTS.md)。
 
 ### 口径分层
 
@@ -86,9 +95,13 @@
 |---|---|---|
 | **上游自记 `prompt_tokens`** | 上游自己记的总量 | **权威、精确、免费、已在录**——这就是用户要的「是多少 token」 |
 | **成分占比（字符）** | 请求体里各成分的字符数占比 | **精确**，且与上游用什么分词器无关 |
-| **成分 token（cl100k）** | 按 cl100k 逐段分词的各成分 token | 只用于横向比较各成分体量，**不代表模型眼里的真实计数** |
+| **成分 token（文本，cl100k）** | 按 cl100k 逐段分词的各成分 token | 只用于横向比较各成分体量，**不代表模型眼里的真实计数** |
+| **成分 token（图片/音频/文件）** | 各自规则：OpenAI tile（`170×tiles+85`）、音频按字节、文件按类型 | **不是分词**——报告里带 `~` 标记 |
 
 「字符 × 系数 = token」一律禁止——那是折算，不是计量。
+
+`Component.Exact` **按成分记**：一个估算的音频不该把 `system_prompt` 也标成非精确。
+CLI 与面板都对非精确成分打 `~`，不假装它们是分词结果。
 
 ### 不维护分词器映射
 

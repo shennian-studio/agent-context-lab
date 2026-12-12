@@ -264,18 +264,14 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 	switch c.Protocol {
 	case "anthropic":
 		acc.addText("system_prompt", textOf(body["system"]))
-		acc.addMedia("image", tokenizer.MediaPartsOf(body["system"]))
-		acc.addMedia("audio", tokenizer.MediaPartsOf(body["system"]))
-		acc.addMedia("file", tokenizer.MediaPartsOf(body["system"]))
+		acc.addMedia(tokenizer.MediaPartsOf(body["system"]))
 		for _, m := range msgs {
 			mm, _ := m.(map[string]any)
 			role, _ := mm["role"].(string)
 			switch role {
 			case "user":
 				acc.addText("user", contentString(mm["content"]))
-				acc.addMedia("image", tokenizer.MediaPartsOf(mm["content"]))
-				acc.addMedia("audio", tokenizer.MediaPartsOf(mm["content"]))
-				acc.addMedia("file", tokenizer.MediaPartsOf(mm["content"]))
+				acc.addMedia(tokenizer.MediaPartsOf(mm["content"]))
 			case "assistant":
 				for _, blk := range blocks(mm["content"]) {
 					switch blk["type"] {
@@ -320,9 +316,7 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 				default:
 					acc.addText(role, contentString(im["content"]))
 				}
-				acc.addMedia("image", tokenizer.MediaPartsOf(im["content"]))
-				acc.addMedia("audio", tokenizer.MediaPartsOf(im["content"]))
-				acc.addMedia("file", tokenizer.MediaPartsOf(im["content"]))
+				acc.addMedia(tokenizer.MediaPartsOf(im["content"]))
 			case "function_call":
 				name, _ := im["name"].(string)
 				args, _ := im["arguments"].(string)
@@ -380,9 +374,7 @@ func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
 				acc.addText("tool_result", contentString(mm["content"]))
 			}
 			// 多模态：图片 / 音频 / 文件各自成一项
-			acc.addMedia("image", tokenizer.MediaPartsOf(mm["content"]))
-			acc.addMedia("audio", tokenizer.MediaPartsOf(mm["content"]))
-			acc.addMedia("file", tokenizer.MediaPartsOf(mm["content"]))
+			acc.addMedia(tokenizer.MediaPartsOf(mm["content"]))
 		}
 	}
 
@@ -400,11 +392,19 @@ type acc struct {
 	chars  map[string]int
 	tokens map[string]int
 	count  map[string]int
-	exact  bool
+	// exact 按成分记：这个成分的 token 是真分词还是规则估算。
+	// 分开记是因为图片/音频/文件按各自规则算（tile、按秒），
+	// 文本才是分词——一个估算的音频不该把 system_prompt 也标成非精确。
+	exact map[string]bool
 }
 
 func newAcc() *acc {
-	return &acc{chars: map[string]int{}, tokens: map[string]int{}, count: map[string]int{}, exact: true}
+	return &acc{
+		chars:  map[string]int{},
+		tokens: map[string]int{},
+		count:  map[string]int{},
+		exact:  map[string]bool{},
+	}
 }
 
 // add 记录一段内容：字符数与精确分词后的 token 数。
@@ -417,42 +417,72 @@ func (a *acc) add(kind string, n int) {
 }
 
 // addText 记录一段文本，同时累加 token 数。
+//
+// 文本走 cl100k 真分词，所以默认精确。
 func (a *acc) addText(kind, text string) {
 	if text == "" {
 		return
 	}
 	t, ok := tokenizer.Count(text)
 	if !ok {
-		a.exact = false
+		a.exact[kind] = false
+	} else if _, seen := a.exact[kind]; !seen {
+		a.exact[kind] = true
 	}
 	a.add(kind, len(text))
 	a.tokens[kind] += t
 }
 
-// addMedia 记录一块多模态输入（图片/音频/文件）。
+// addMedia 记录多模态输入（图片/音频/文件）。
+//
+// parts 是该 content 里的全部多模态块，**按块自己的 Kind 分派**——
+// 不能由调用方指定 kind，否则一块图片会被同时记进 image/audio/file
+// 三行，token 直接翻三倍。
 //
 // 多模态块的 token 数按各自的规则算（图片按 tile、音频按秒），
 // 不走文本分词。字符数记 0——图片没有「字符」这个概念，
 // 填个估计值只会污染成分表。
-func (a *acc) addMedia(kind string, parts []tokenizer.MediaPart) {
+func (a *acc) addMedia(parts []tokenizer.MediaPart) {
 	for _, p := range parts {
 		if p.Tokens <= 0 {
 			continue
 		}
+		kind := mediaKind(p.Kind)
+		if kind == "" {
+			continue
+		}
 		if !p.Exact {
-			a.exact = false
+			a.exact[kind] = false
+		} else if _, seen := a.exact[kind]; !seen {
+			a.exact[kind] = true
 		}
 		a.count[kind]++
 		a.tokens[kind] += p.Tokens
 	}
 }
 
+// mediaKind 把 tokenizer 的媒体种类映射成成分表里的类别名。
+// 未知的种类不记——宁可少一栏，不记错一栏。
+func mediaKind(k tokenizer.MediaKind) string {
+	switch k {
+	case tokenizer.MediaImage:
+		return "image"
+	case tokenizer.MediaAudio:
+		return "audio"
+	case tokenizer.MediaFile:
+		return "file"
+	default:
+		return ""
+	}
+}
+
+// list 按固定顺序输出成分表。
 func (a *acc) list() []Component {
 	order := []string{"system_prompt", "tool_def", "developer", "user", "assistant", "reasoning", "tool_call", "tool_result", "image", "audio", "file", "summary"}
 	out := []Component{}
 	for _, k := range order {
 		if a.count[k] > 0 {
-			out = append(out, Component{Kind: k, Count: a.count[k], Chars: a.chars[k], Tokens: a.tokens[k], Exact: a.exact})
+			out = append(out, a.component(k))
 		}
 	}
 	// 未登记的类别不丢
@@ -468,9 +498,19 @@ func (a *acc) list() []Component {
 	}
 	sort.Strings(rest)
 	for _, k := range rest {
-		out = append(out, Component{Kind: k, Count: a.count[k], Chars: a.chars[k], Tokens: a.tokens[k], Exact: a.exact})
+		out = append(out, a.component(k))
 	}
 	return out
+}
+
+func (a *acc) component(k string) Component {
+	return Component{
+		Kind:   k,
+		Count:  a.count[k],
+		Chars:  a.chars[k],
+		Tokens: a.tokens[k],
+		Exact:  a.exact[k],
+	}
 }
 
 // parseTools 解析工具定义。

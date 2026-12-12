@@ -106,8 +106,12 @@ func idx(haystack []byte, needle string) int {
 
 // 多模态不变量：带图片/音频/文件的请求，分析器复算也必须与供应商一致。
 //
-// 图片 token 按 tile 规则算，音频按秒算——两边必须用同一套解析。
+// 图片 token 按 tile 规则算，音频按字节算——两边必须用同一套解析。
 // 只要有一边漏算多模态块，diff 就不为 0。
+//
+// 音频用的是非 WAV 格式（mp3）：按字节估算，exact=false。
+// 早先这个 fixture 用的是一个零长度 data 段的 WAV——时长 0、token 0，
+// 根本测不出音频是否真被计入。
 const multimodalParityFixture = `{
   "model": "probe",
   "stream": false,
@@ -118,7 +122,7 @@ const multimodalParityFixture = `{
       {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "detail": "high"}}
     ]},
     {"role": "user", "content": [
-      {"type": "input_audio", "input_audio": {"data": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=", "format": "wav"}}
+      {"type": "input_audio", "input_audio": {"data": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+fw==", "format": "mp3"}}
     ]},
     {"role": "user", "content": [
       {"type": "file", "file": {"file_data": "aGVsbG8gZmlsZSB3b3JsZA==", "filename": "notes.txt"}}
@@ -130,13 +134,16 @@ const multimodalParityFixture = `{
 func TestMultimodalLayoutTokensMatchProvider(t *testing.T) {
 	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
 
-	upstream, ok := provider.PromptTokens(c.Request)
-	if !ok {
-		t.Fatal("tokenizer unavailable")
-	}
+	// PromptTokens 的第二个返回值是「是否全部精确」——
+	// 多模态里音频按字节估算，这个标志必然是 false。
+	// 这条不变量比的是**数**，不是精度标志。
+	upstream, _ := provider.PromptTokens(c.Request)
 	ours := layoutTokensOf(c)
 	if ours != upstream {
 		t.Errorf("多模态请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
+	}
+	if upstream <= 0 {
+		t.Errorf("多模态 prompt tokens = %d, want > 0", upstream)
 	}
 }
 
@@ -157,6 +164,64 @@ func TestMultimodalTokensAreNonZero(t *testing.T) {
 	}
 	if f, ok := byKind["file"]; !ok || f.Tokens <= 0 {
 		t.Errorf("file 成分缺失或 token=0：%+v", comp)
+	}
+}
+
+// 每块多模态内容只能进它自己那一行。
+//
+// 旧实现里 MediaPartsOf 返回**全部**媒体块，而 addMedia 被按
+// image/audio/file 各调一次——于是一张图同时记进三行，token 翻三倍。
+// 早先的测试没能发现：图片漏进 audio 行，反而把「audio 缺失」这个真问题盖住了。
+func TestMediaIsAttributedToItsOwnKind(t *testing.T) {
+	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
+	comp, _, _, _ := analyze(c)
+
+	byKind := map[string]Component{}
+	for _, x := range comp {
+		byKind[x.Kind] = x
+	}
+
+	// fixture 里：图片是 1x1 PNG（detail=high），音频 640 字节，
+	// 文件是 15 字节文本。三者的 token 数必须互不相同——
+	// 若某一行混进了别的块，它的数就会等于另一个。
+	img := byKind["image"].Tokens
+	au := byKind["audio"].Tokens
+	file := byKind["file"].Tokens
+
+	if img == au || img == file || au == file {
+		t.Errorf("三种多模态的 token 数出现重合，说明某行混进了别的块：image=%d audio=%d file=%d",
+			img, au, file)
+	}
+	// 音频 640 字节 / 320 = 2 token；文件 15 字节文本 ≈ 3 token；
+	// 图片 1x1 按 tile 规则远大于两者。
+	if au != 2 {
+		t.Errorf("audio token = %d, want 2（640 字节 / 320）", au)
+	}
+	if file != 3 {
+		t.Errorf("file token = %d, want 3（15 字节文本分词）", file)
+	}
+	if img <= au || img <= file {
+		t.Errorf("image token = %d, 应远大于 audio=%d / file=%d", img, au, file)
+	}
+}
+
+// 成分的精确性按块记，不是一刀切。
+//
+// 文本成分走 cl100k 真分词 = 精确；音频按字节估算 = 不精确。
+// 旧实现用一个全局标志，一个估算的音频会把 system_prompt 也标成非精确。
+func TestComponentExactnessIsPerKind(t *testing.T) {
+	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
+	comp, _, _, _ := analyze(c)
+
+	byKind := map[string]Component{}
+	for _, x := range comp {
+		byKind[x.Kind] = x
+	}
+	if sys, ok := byKind["system_prompt"]; !ok || !sys.Exact {
+		t.Errorf("system_prompt 应为精确（文本走真分词）：%+v", byKind["system_prompt"])
+	}
+	if au, ok := byKind["audio"]; !ok || au.Exact {
+		t.Errorf("audio 应标为非精确（按字节估算）：%+v", byKind["audio"])
 	}
 }
 

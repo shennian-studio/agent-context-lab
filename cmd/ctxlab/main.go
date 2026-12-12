@@ -227,11 +227,15 @@ func renderWire(rep *wire.Report) {
 		if total > 0 {
 			pct = float64(c.Chars) / float64(total) * 100
 		}
-		fmt.Printf("  %-18s %8d %12d %9.1f%% %12d\n", c.Kind, c.Count, c.Chars, pct, c.Tokens)
+		fmt.Printf("  %-18s %8d %12d %9.1f%% %12d%s\n",
+			c.Kind, c.Count, c.Chars, pct, c.Tokens, exactMark(c.Exact))
 	}
 
 	fmt.Printf("\n  成分占比按字符算——与上游用什么分词器无关。\n")
 	fmt.Printf("  token 列按 %s 分词，只用来横向比较各成分的体量。\n", rep.Tokenizer)
+	if kinds := inexactKinds(last.Components); len(kinds) > 0 {
+		fmt.Printf("  带 ~ 的成分（%s）不是分词结果——按各自规则估算。\n", strings.Join(kinds, "、"))
+	}
 	fmt.Printf("  内容口径合计 %d token   消息模板口径 %d token   模板开销 %d\n",
 		last.ComponentTokens, last.LayoutTokens, last.LayoutTokens-last.ComponentTokens)
 
@@ -268,4 +272,27 @@ func yesNo(b bool) string {
 		return "有"
 	}
 	return "无"
+}
+
+// exactMark 给非精确的成分加标记。
+//
+// 文本成分走 cl100k 真分词，是精确的；图片/音频/文件按各自规则算
+// （tile 数、按字节），那不是分词——必须标出来，不能混在同一列里
+// 当成同一种数看。
+func exactMark(exact bool) string {
+	if exact {
+		return ""
+	}
+	return " ~"
+}
+
+// inexactKinds 列出非精确的成分名。
+func inexactKinds(comps []wire.Component) []string {
+	out := []string{}
+	for _, c := range comps {
+		if !c.Exact {
+			out = append(out, c.Kind)
+		}
+	}
+	return out
 }
