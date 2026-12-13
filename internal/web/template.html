@@ -272,12 +272,16 @@ function layoutTree(cats, w, h) {
   return out;
 }
 
-// ── 组成视图：treemap + 可下钻的块列表 ──────────────────────────
-let MAP_CATS = [];
-
-function renderComposition() {
-  const cats = (lastReq.categories || []).filter(c => (c.blocks || []).length > 0);
-  MAP_CATS = cats;
+// ── treemap 渲染（可复用）──────────────────────────────────────
+// treemapHTML 生成某个请求的 treemap SVG + 图例。
+//
+// 组成视图和演进视图共用它——演进视图要看「那一轮的构成」，
+// 用的就是同一个渲染。
+function treemapHTML(req, idPrefix) {
+  const cats = (req.categories || []).filter(c => (c.blocks || []).length > 0);
+  if (cats.length === 0) {
+    return '<div class="muted">这一轮没有可展示的构成。</div>';
+  }
   const total = cats.reduce((a, c) => a + c.size, 0);
 
   const W = 1180, H = 380;
@@ -313,38 +317,23 @@ function renderComposition() {
     `<span><span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>${esc(c.label)} <span class="k">${num(c.size)} 字符</span></span>`
   ).join('');
 
-  // 块列表：点开看真实内容
-  const groups = cats.map(c => {
-    const items = (c.blocks || []).map(b => `
-      <details class="block" id="blk-${esc(b.key)}">
-        <summary>
-          <span class="bl">${esc(b.label)}</span>
-          <span class="bp">${b.count > 1 ? '×' + b.count : ''}</span>
-          <span class="bs">${num(b.size)} 字符</span>
-        </summary>
-        <pre>${esc(b.content || b.preview || '')}</pre>
-      </details>`).join('');
-    return `<div class="bgroup"><h3>
-        <span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>
-        ${esc(c.label)}
-        <span class="m">${num(c.size)} 字符 · ${c.count} 条</span>
-      </h3>${items}</div>`;
-  }).join('');
-
-  document.getElementById('panel-composition').innerHTML = `
-    <div class="mapwrap">
+  return `
+    <div class="mapwrap" data-mapwrap="${esc(idPrefix)}">
       <svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${rects}</svg>
-      <div class="maptip" id="maptip"></div>
+      <div class="maptip"></div>
     </div>
     <div class="legend">${legend}</div>
     <div class="note">方块面积 = 字符数。点方块看内容，展开下面任意条目看原文。</div>
-    <div class="blocks">${groups}</div>
   `;
+}
 
-  // hover tip
-  const tip = document.getElementById('maptip');
-  const wrap = document.querySelector('.mapwrap');
-  document.querySelectorAll('.maprect').forEach(el => {
+// bindMap 绑定 treemap 的交互：hover tip、点块跳转。
+function bindMap(idPrefix) {
+  const wrap = document.querySelector(`[data-mapwrap="${idPrefix}"]`);
+  if (!wrap) return;
+  const tip = wrap.querySelector('.maptip');
+
+  wrap.querySelectorAll('.maprect').forEach(el => {
     el.addEventListener('mousemove', ev => {
       const [head, fig] = (el.getAttribute('data-tip') || '').split('|');
       tip.innerHTML = `<div class="h">${head}</div><div class="f">${fig || ''}</div>`;
@@ -359,10 +348,9 @@ function renderComposition() {
   });
 
   // 点 treemap 里的块 → 展开对应条目并滚动过去
-  document.querySelectorAll('.maprect[data-key]').forEach(el => {
+  wrap.querySelectorAll('.maprect[data-key]').forEach(el => {
     el.addEventListener('click', () => {
-      const id = 'blk-' + el.getAttribute('data-key');
-      const target = document.getElementById(id);
+      const target = document.getElementById(idPrefix + '-blk-' + el.getAttribute('data-key'));
       if (!target) return;
       target.open = true;
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -370,7 +358,38 @@ function renderComposition() {
   });
 }
 
-// ── 演进视图：逐请求堆叠条 + 时间线 ────────────────────────────
+// blocksHTML 生成可下钻的块列表。
+function blocksHTML(cats, idPrefix) {
+  return cats.map(c => {
+    const items = (c.blocks || []).map(b => `
+      <details class="block" id="${esc(idPrefix)}-blk-${esc(b.key)}">
+        <summary>
+          <span class="bl">${esc(b.label)}</span>
+          <span class="bp">${b.count > 1 ? '×' + b.count : ''}</span>
+          <span class="bs">${num(b.size)} 字符</span>
+        </summary>
+        <pre>${esc(b.content || b.preview || '')}</pre>
+      </details>`).join('');
+    return `<div class="bgroup"><h3>
+        <span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>
+        ${esc(c.label)}
+        <span class="m">${num(c.size)} 字符 · ${c.count} 条</span>
+      </h3>${items}</div>`;
+  }).join('');
+}
+
+// ── 组成视图：treemap + 可下钻的块列表 ──────────────────────────
+function renderComposition() {
+  const cats = (lastReq.categories || []).filter(c => (c.blocks || []).length > 0);
+
+  document.getElementById('panel-composition').innerHTML =
+    treemapHTML(lastReq, 'main') +
+    `<div class="blocks">${blocksHTML(cats, 'main')}</div>`;
+
+  bindMap('main');
+}
+
+// ── 演进视图：逐轮堆叠条 + 时间线 + 那一轮的 treemap ──────────────
 let curTurn = 0;
 
 function renderEvolution() {
@@ -383,15 +402,6 @@ function renderEvolution() {
   const cats = (r.categories || []).filter(c => c.size > 0);
   const total = cats.reduce((a, c) => a + c.size, 0);
 
-  const bar = cats.map(c =>
-    `<span style="background:${CAT_COLOR[c.category] || 'var(--muted)'}; width:${total ? c.size / total * 100 : 0}%"
-       title="${esc(c.label)} · ${num(c.size)} 字符"></span>`
-  ).join('');
-
-  const legend = cats.map(c =>
-    `<span><span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>${esc(c.label)} <span class="k">${num(c.size)}</span></span>`
-  ).join('');
-
   // 时间线：每轮一行，堆叠条 + 变化
   const rows = rs.map((q, i) => {
     const tc = (q.categories || []).filter(c => c.size > 0);
@@ -402,7 +412,8 @@ function renderEvolution() {
     ).join('');
     const d = q.deltaFromPrev;
     const dTxt = i === 0 ? '' : `<span class="${d > 0 ? 'muted' : 'muted'}">${d > 0 ? '+' : ''}${num(d)}</span>`;
-    return `<tr data-turn="${i}" style="cursor:pointer">
+    const sel = i === curTurn ? ' style="background:var(--surface)"' : '';
+    return `<tr data-turn="${i}" style="cursor:pointer"${sel}>
       <td>#${q.seq}</td>
       <td style="text-align:left">${esc((q.timestamp || '').slice(11, 19))}</td>
       <td>${num(q.messageCount)}</td>
@@ -415,15 +426,17 @@ function renderEvolution() {
   document.getElementById('panel-evolution').innerHTML = `
     <div class="turns">${turns}</div>
     <h2>第 #${r.seq} 轮的构成</h2>
-    <div class="bar">${bar}</div>
-    <div class="legend">${legend}</div>
     <div class="note">${num(total)} 字符${r.tokensExact ? ' · 上游自记 ' + num(r.promptTokens) + ' token' : ''}</div>
+    ${treemapHTML(r, 'evo')}
+    <div class="blocks">${blocksHTML(cats, 'evo')}</div>
     <h2>逐轮演进</h2>
     <table>
       <thead><tr><th>轮次</th><th style="text-align:left">时间</th><th>消息</th><th>字符</th><th>变化</th><th style="text-align:left">构成</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   `;
+
+  bindMap('evo');
 
   document.querySelectorAll('[data-turn]').forEach(el => {
     el.addEventListener('click', () => {
