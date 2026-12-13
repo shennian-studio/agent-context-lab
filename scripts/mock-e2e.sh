@@ -250,7 +250,8 @@ import sys, re
 html = open(sys.argv[1]).read()
 checks = [
     ("DOCTYPE", "<!DOCTYPE html>" in html),
-    ("概览卡片", 'id="cards"' in html),
+    ("treemap 布局", "function squarify" in html and "function layoutTree" in html),
+    ("分类配色", "CAT_COLOR" in html),
     ("组成视图", 'id="panel-composition"' in html),
     ("演进视图", 'id="panel-evolution"' in html),
     ("消息视图", 'id="panel-messages"' in html),
@@ -267,6 +268,10 @@ for tag in ("table", "tbody", "thead", "tr", "svg", "div"):
     c = len(re.findall(r"</%s>" % tag, html))
     if o != c:
         sys.exit(f"FAIL: 标签 <{tag}> 不配平 ({o} open, {c} close)")
+# 计量噪音不许回来
+for banned in ('id="cards"', "token 占比", "模板开销"):
+    if banned in html:
+        sys.exit(f"FAIL: 面板里还留着计量噪音: {banned}")
 print(f"OK  面板 {len(html)} 字节，结构完整")
 PY
 rc=$?

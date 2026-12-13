@@ -217,27 +217,28 @@ func renderWire(rep *wire.Report) {
 	fmt.Printf("  消息 %d 条，工具 %d 个，thinking 块 %s\n\n",
 		last.MessageCount, last.ToolCount, yesNo(last.HasReasoning))
 
-	fmt.Printf("  %-18s %8s %12s %10s %12s\n", "成分", "条目", "字符", "字符占比", "token")
+	fmt.Printf("  %-14s %8s %12s %10s\n", "分类", "条目", "字符", "占比")
 	var total int
-	for _, c := range last.Components {
-		total += c.Chars
+	for _, g := range last.Categories {
+		total += g.Size
 	}
-	for _, c := range last.Components {
+	for _, g := range last.Categories {
 		pct := 0.0
 		if total > 0 {
-			pct = float64(c.Chars) / float64(total) * 100
+			pct = float64(g.Size) / float64(total) * 100
 		}
-		fmt.Printf("  %-18s %8d %12d %9.1f%% %12d%s\n",
-			c.Kind, c.Count, c.Chars, pct, c.Tokens, exactMark(c.Exact))
+		fmt.Printf("  %-14s %8d %12d %9.1f%%\n", g.Label, g.Count, g.Size, pct)
 	}
 
-	fmt.Printf("\n  成分占比按字符算——与上游用什么分词器无关。\n")
-	fmt.Printf("  token 列按 %s 分词，只用来横向比较各成分的体量。\n", rep.Tokenizer)
-	if kinds := inexactKinds(last.Components); len(kinds) > 0 {
-		fmt.Printf("  带 ~ 的成分（%s）不是分词结果——按各自规则估算。\n", strings.Join(kinds, "、"))
+	fmt.Printf("\n  每一类下面是什么：\n")
+	for _, g := range last.Categories {
+		for _, b := range g.Blocks {
+			fmt.Printf("    [%s] %-24s %10d 字符  %s\n",
+				g.Label, truncate(b.Label, 24), b.Size, truncate(b.Preview, 60))
+		}
 	}
-	fmt.Printf("  内容口径合计 %d token   消息模板口径 %d token   模板开销 %d\n",
-		last.ComponentTokens, last.LayoutTokens, last.LayoutTokens-last.ComponentTokens)
+
+	fmt.Printf("\n  占比按字符算——与上游用什么分词器无关。\n")
 
 	if len(last.Tools) > 0 {
 		fmt.Printf("\n【实际发出去的工具定义】\n")
@@ -248,9 +249,9 @@ func renderWire(rep *wire.Report) {
 
 	if len(rep.Summary.ToolUsage) > 0 {
 		fmt.Printf("\n【工具调用统计（跨请求）】\n")
-		fmt.Printf("  %-16s %8s %14s %12s\n", "工具", "次数", "参数字符", "参数token")
+		fmt.Printf("  %-16s %8s %14s\n", "工具", "次数", "参数字符")
 		for _, u := range rep.Summary.ToolUsage {
-			fmt.Printf("  %-16s %8d %14d %12d\n", u.Tool, u.Calls, u.ArgsChars, u.ArgsTokens)
+			fmt.Printf("  %-16s %8d %14d\n", u.Tool, u.Calls, u.ArgsChars)
 		}
 	}
 
@@ -267,32 +268,18 @@ func renderWire(rep *wire.Report) {
 	}
 }
 
+// truncate 截断字符串到指定字符数，超出加省略号。
+func truncate(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit]) + "…"
+}
+
 func yesNo(b bool) string {
 	if b {
 		return "有"
 	}
 	return "无"
-}
-
-// exactMark 给非精确的成分加标记。
-//
-// 文本成分走 cl100k 真分词，是精确的；图片/音频/文件按各自规则算
-// （tile 数、按字节），那不是分词——必须标出来，不能混在同一列里
-// 当成同一种数看。
-func exactMark(exact bool) string {
-	if exact {
-		return ""
-	}
-	return " ~"
-}
-
-// inexactKinds 列出非精确的成分名。
-func inexactKinds(comps []wire.Component) []string {
-	out := []string{}
-	for _, c := range comps {
-		if !c.Exact {
-			out = append(out, c.Kind)
-		}
-	}
-	return out
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/chentianxiong123/agent-context-lab/internal/provider"
 	"github.com/chentianxiong123/agent-context-lab/internal/redact"
 )
 
@@ -29,54 +28,6 @@ const parityFixture = `{
       "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}}
   ]
 }`
-
-// TestLayoutTokensMatchProvider 锁定不变量：
-// **分析器独立复算的 prompt token 必须等于 mock 供应商上报的 prompt token。**
-//
-// 这条不变量一旦成立，说明：
-//   - 分析器的 chat 模板算法与供应商一致
-//   - 录制到磁盘的请求体没有被脱敏扰动字节
-//   - 工具定义的 JSON 字节序在两边保持一致
-//
-// 任何一处退化都会让 diff ≠ 0。
-func TestLayoutTokensMatchProvider(t *testing.T) {
-	c := Capture{Request: json.RawMessage(parityFixture)}
-
-	upstream, ok := provider.PromptTokens(c.Request)
-	if !ok {
-		t.Fatal("tokenizer unavailable")
-	}
-	ours := layoutTokensOf(c)
-
-	if ours != upstream {
-		t.Errorf("layout tokens = %d, provider = %d, want equal (diff %d)",
-			ours, upstream, ours-upstream)
-	}
-	if upstream <= 0 {
-		t.Errorf("prompt tokens = %d, want > 0", upstream)
-	}
-}
-
-// TestComponentTokensBelowLayout 锁定两套口径的关系：
-// 内容口径（成分相加）必然不超过模板口径——模板口径多出每条消息的固定开销
-// 与 tool_calls 的包装结构。
-func TestComponentTokensBelowLayout(t *testing.T) {
-	c := Capture{Request: json.RawMessage(parityFixture)}
-	comp, _, _, _ := analyze(c)
-
-	compTokens := 0
-	for _, x := range comp {
-		compTokens += x.Tokens
-	}
-	layout := layoutTokensOf(c)
-
-	if compTokens > layout {
-		t.Errorf("component tokens (%d) must not exceed layout tokens (%d)", compTokens, layout)
-	}
-	if compTokens == layout {
-		t.Log("template overhead is zero for this fixture — acceptable")
-	}
-}
 
 // TestRedactionPreservesBytes 锁定脱敏的关键性质：
 // 非密钥内容的字节必须原样保留，否则分析出的 token 会偏离上游真值。
@@ -131,100 +82,6 @@ const multimodalParityFixture = `{
   "tools": []
 }`
 
-func TestMultimodalLayoutTokensMatchProvider(t *testing.T) {
-	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
-
-	// PromptTokens 的第二个返回值是「是否全部精确」——
-	// 多模态里音频按字节估算，这个标志必然是 false。
-	// 这条不变量比的是**数**，不是精度标志。
-	upstream, _ := provider.PromptTokens(c.Request)
-	ours := layoutTokensOf(c)
-	if ours != upstream {
-		t.Errorf("多模态请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
-	}
-	if upstream <= 0 {
-		t.Errorf("多模态 prompt tokens = %d, want > 0", upstream)
-	}
-}
-
-// 多模态必须真的占 token——否则这条不变量是空的。
-func TestMultimodalTokensAreNonZero(t *testing.T) {
-	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
-	comp, _, _, _ := analyze(c)
-
-	byKind := map[string]Component{}
-	for _, x := range comp {
-		byKind[x.Kind] = x
-	}
-	if img, ok := byKind["image"]; !ok || img.Tokens <= 0 {
-		t.Errorf("image 成分缺失或 token=0：%+v", comp)
-	}
-	if au, ok := byKind["audio"]; !ok || au.Tokens <= 0 {
-		t.Errorf("audio 成分缺失或 token=0：%+v", comp)
-	}
-	if f, ok := byKind["file"]; !ok || f.Tokens <= 0 {
-		t.Errorf("file 成分缺失或 token=0：%+v", comp)
-	}
-}
-
-// 每块多模态内容只能进它自己那一行。
-//
-// 旧实现里 MediaPartsOf 返回**全部**媒体块，而 addMedia 被按
-// image/audio/file 各调一次——于是一张图同时记进三行，token 翻三倍。
-// 早先的测试没能发现：图片漏进 audio 行，反而把「audio 缺失」这个真问题盖住了。
-func TestMediaIsAttributedToItsOwnKind(t *testing.T) {
-	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
-	comp, _, _, _ := analyze(c)
-
-	byKind := map[string]Component{}
-	for _, x := range comp {
-		byKind[x.Kind] = x
-	}
-
-	// fixture 里：图片是 1x1 PNG（detail=high），音频 640 字节，
-	// 文件是 15 字节文本。三者的 token 数必须互不相同——
-	// 若某一行混进了别的块，它的数就会等于另一个。
-	img := byKind["image"].Tokens
-	au := byKind["audio"].Tokens
-	file := byKind["file"].Tokens
-
-	if img == au || img == file || au == file {
-		t.Errorf("三种多模态的 token 数出现重合，说明某行混进了别的块：image=%d audio=%d file=%d",
-			img, au, file)
-	}
-	// 音频 640 字节 / 320 = 2 token；文件 15 字节文本 ≈ 3 token；
-	// 图片 1x1 按 tile 规则远大于两者。
-	if au != 2 {
-		t.Errorf("audio token = %d, want 2（640 字节 / 320）", au)
-	}
-	if file != 3 {
-		t.Errorf("file token = %d, want 3（15 字节文本分词）", file)
-	}
-	if img <= au || img <= file {
-		t.Errorf("image token = %d, 应远大于 audio=%d / file=%d", img, au, file)
-	}
-}
-
-// 成分的精确性按块记，不是一刀切。
-//
-// 文本成分走 cl100k 真分词 = 精确；音频按字节估算 = 不精确。
-// 旧实现用一个全局标志，一个估算的音频会把 system_prompt 也标成非精确。
-func TestComponentExactnessIsPerKind(t *testing.T) {
-	c := Capture{Request: json.RawMessage(multimodalParityFixture)}
-	comp, _, _, _ := analyze(c)
-
-	byKind := map[string]Component{}
-	for _, x := range comp {
-		byKind[x.Kind] = x
-	}
-	if sys, ok := byKind["system_prompt"]; !ok || !sys.Exact {
-		t.Errorf("system_prompt 应为精确（文本走真分词）：%+v", byKind["system_prompt"])
-	}
-	if au, ok := byKind["audio"]; !ok || au.Exact {
-		t.Errorf("audio 应标为非精确（按字节估算）：%+v", byKind["audio"])
-	}
-}
-
 // Anthropic 协议的不变量：system 独立成一条，工具用 input_schema。
 const anthropicParityFixture = `{
   "model": "claude-mock",
@@ -240,21 +97,6 @@ const anthropicParityFixture = `{
      "input_schema": {"type": "object", "properties": {"command": {"type": "string"}}}}
   ]
 }`
-
-// Anthropic 的请求体结构不同，provider 用独立入口算——
-// 但两边必须算出同一个数。
-func TestAnthropicLayoutTokensMatchProvider(t *testing.T) {
-	c := Capture{Request: json.RawMessage(anthropicParityFixture), Protocol: "anthropic"}
-
-	upstream, ok := provider.AnthropicPromptTokens(c.Request)
-	if !ok {
-		t.Fatal("tokenizer unavailable")
-	}
-	ours := anthropicLayoutTokensOf(c)
-	if ours != upstream {
-		t.Errorf("Anthropic 请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
-	}
-}
 
 // Responses 协议的不变量：input 是项数组，instructions 是顶层字段，
 // 工具是扁平结构（name / parameters）。
@@ -273,113 +115,6 @@ const responsesParityFixture = `{
      "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}}
   ]
 }`
-
-// Responses 的请求体结构不同，provider 用独立入口算——
-// 但两边必须算出同一个数。
-func TestResponsesLayoutTokensMatchProvider(t *testing.T) {
-	c := Capture{Request: json.RawMessage(responsesParityFixture), Protocol: "responses"}
-
-	upstream, ok := provider.ResponsesPromptTokens(c.Request)
-	if !ok {
-		t.Fatal("tokenizer unavailable")
-	}
-	ours := responsesLayoutTokensOf(c)
-	if ours != upstream {
-		t.Errorf("Responses 请求：layout tokens = %d, provider = %d, diff %d", ours, upstream, ours-upstream)
-	}
-}
-
-// layoutTokensOf 必须按协议分派——用错口径 diff 就不为 0。
-func TestLayoutTokensDispatchByProtocol(t *testing.T) {
-	cases := []struct {
-		protocol string
-		body     string
-		want     int
-	}{
-		{"anthropic", anthropicParityFixture, 0},
-		{"responses", responsesParityFixture, 0},
-	}
-	for _, c := range cases {
-		capture := Capture{Request: json.RawMessage(c.body), Protocol: c.protocol}
-		got := layoutTokensOf(capture)
-		if got <= 0 {
-			t.Errorf("%s: layoutTokensOf = %d, want > 0", c.protocol, got)
-		}
-	}
-
-	// openai 走默认分支
-	oc := Capture{Request: json.RawMessage(parityFixture)}
-	if layoutTokensOf(oc) != openaiLayoutTokensOf(oc) {
-		t.Error("openai 协议应走 openaiLayoutTokensOf")
-	}
-}
-
-// Responses 的成分切分：instructions、四种 input 项都要落到正确的成分。
-func TestResponsesComponentParsing(t *testing.T) {
-	rep := BuildReport([]Capture{{
-		Seq:      1,
-		Model:    "gpt-mock",
-		Protocol: "responses",
-		Request:  json.RawMessage(responsesParityFixture),
-	}}, "test")
-
-	if len(rep.Requests) != 1 {
-		t.Fatalf("requests = %d, want 1", len(rep.Requests))
-	}
-	req := rep.Requests[0]
-
-	comp := map[string]Component{}
-	for _, c := range req.Components {
-		comp[c.Kind] = c
-	}
-	if f, ok := comp["system_prompt"]; !ok || f.Chars == 0 {
-		t.Errorf("responses: instructions 应计入 system_prompt：%+v", req.Components)
-	}
-	if f, ok := comp["user"]; !ok || f.Chars == 0 {
-		t.Errorf("responses: input message 应计入 user：%+v", req.Components)
-	}
-	if f, ok := comp["assistant"]; !ok || f.Chars == 0 {
-		t.Errorf("responses: assistant message 应计入 assistant：%+v", req.Components)
-	}
-	if f, ok := comp["tool_call"]; !ok || f.Chars == 0 {
-		t.Errorf("responses: function_call 应计入 tool_call：%+v", req.Components)
-	}
-	if f, ok := comp["tool_result"]; !ok || f.Chars == 0 {
-		t.Errorf("responses: function_call_output 应计入 tool_result：%+v", req.Components)
-	}
-	if f, ok := comp["reasoning"]; !ok || f.Chars == 0 {
-		t.Errorf("responses: reasoning summary 应计入 reasoning：%+v", req.Components)
-	}
-	if req.MessageCount != 5 {
-		t.Errorf("MessageCount = %d, want 5（input 项数）", req.MessageCount)
-	}
-	if req.ToolCount != 1 {
-		t.Errorf("ToolCount = %d, want 1", req.ToolCount)
-	}
-}
-
-// Anthropic 的工具结果在 user 消息的 tool_result 块里——
-// 必须落成 tool_result 成分，不能混进 user 文本。
-func TestAnthropicToolResultComponent(t *testing.T) {
-	rep := BuildReport([]Capture{{
-		Seq:      1,
-		Model:    "claude-mock",
-		Protocol: "anthropic",
-		Request:  json.RawMessage(anthropicParityFixture),
-	}}, "test")
-
-	req := rep.Requests[0]
-	comp := map[string]Component{}
-	for _, c := range req.Components {
-		comp[c.Kind] = c
-	}
-	if f, ok := comp["tool_result"]; !ok || f.Chars == 0 {
-		t.Errorf("anthropic: tool_result 块应计入 tool_result：%+v", req.Components)
-	}
-	if f, ok := comp["tool_def"]; !ok || f.Chars == 0 {
-		t.Errorf("anthropic: 工具定义应计入 tool_def：%+v", req.Components)
-	}
-}
 
 // 扁平工具格式（Anthropic 的 input_schema、Responses 的 parameters）
 // 都要能读出工具名与参数体长度。
@@ -431,7 +166,7 @@ data: [DONE]
 
 `
 
-// Responses 的流式响应：上游 token 必须读得出来，且与复算一致。
+// Responses 的流式响应：上游 token 必须读得出来。
 func TestResponsesSSETokenExtraction(t *testing.T) {
 	c := Capture{Request: json.RawMessage(responsesParityFixture), Protocol: "responses"}
 	// 响应以 JSON 字符串形式落盘
@@ -444,12 +179,6 @@ func TestResponsesSSETokenExtraction(t *testing.T) {
 	}
 	if pt != 9002 {
 		t.Errorf("上游 prompt token = %d, want 9002", pt)
-	}
-
-	upstream, _ := provider.ResponsesPromptTokens(c.Request)
-	ours := responsesLayoutTokensOf(c)
-	if ours != upstream {
-		t.Errorf("Responses 流式请求：复算 %d, provider %d, diff %d", ours, upstream, ours-upstream)
 	}
 }
 

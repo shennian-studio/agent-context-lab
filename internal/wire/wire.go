@@ -32,17 +32,6 @@ type Capture struct {
 	Response  json.RawMessage `json:"response,omitempty"`
 }
 
-// Component 是上下文的一个成分，按线上请求体逐段切分。
-//
-// Tokens 用 cl100k_base 精确分词得出——不是「字符 × 系数」的折算。
-type Component struct {
-	Kind   string `json:"kind"`
-	Count  int    `json:"count"`
-	Chars  int    `json:"chars"`
-	Tokens int    `json:"tokens"`
-	Exact  bool   `json:"exact"`
-}
-
 // ToolSchema 是实际发出去的工具定义。
 type ToolSchema struct {
 	Name        string `json:"name"`
@@ -53,25 +42,33 @@ type ToolSchema struct {
 
 // Request 是一次请求的上下文构成。
 type Request struct {
-	Seq             int             `json:"seq"`
-	Timestamp       string          `json:"timestamp"`
-	Model           string          `json:"model"`
-	Protocol        string          `json:"protocol"`
-	Stream          bool            `json:"stream"`
-	MessageCount    int             `json:"messageCount"`
-	ToolCount       int             `json:"toolCount"`
-	BodyBytes       int             `json:"bodyBytes"`
-	TotalChars      int             `json:"totalChars"`
-	PromptTokens    int             `json:"promptTokens"`
-	TokensExact     bool            `json:"tokensExact"`
-	HasReasoning    bool            `json:"hasReasoning"`
-	Components      []Component     `json:"components"`
-	ComponentTokens int             `json:"componentTokens"`
-	LayoutTokens    int             `json:"layoutTokens"`
-	Tools           []ToolSchema    `json:"tools"`
-	Messages        []MessageDetail `json:"messages"`
-	ToolCalls       []ToolEvent     `json:"toolCalls"`
-	DeltaFromPrev   int             `json:"deltaFromPrev"`
+	Seq           int             `json:"seq"`
+	Timestamp     string          `json:"timestamp"`
+	Model         string          `json:"model"`
+	Protocol      string          `json:"protocol"`
+	Stream        bool            `json:"stream"`
+	MessageCount  int             `json:"messageCount"`
+	ToolCount     int             `json:"toolCount"`
+	BodyBytes     int             `json:"bodyBytes"`
+	TotalChars    int             `json:"totalChars"`
+	HasReasoning  bool            `json:"hasReasoning"`
+	Tools         []ToolSchema    `json:"tools"`
+	Messages      []MessageDetail `json:"messages"`
+	ToolCalls     []ToolEvent     `json:"toolCalls"`
+	DeltaFromPrev int             `json:"deltaFromPrev"`
+
+	// Categories 是构成块的分类视图——treemap 的数据源。
+	//
+	// 这是「可视化理解上下文」的主数据：语义分类（system / tools / user /
+	// inject / skill / assistant / tool）+ 每块可下钻看真实内容。
+	// Size 用字符数：精确、provider 无关、线格式上直接就有。
+	Categories []CategoryGroup `json:"categories"`
+
+	// PromptTokens 是上游自记的总量——唯一可信的 token 数。
+	// 成分不做 token 折算：各家词表不同，维护映射表追不上。
+	PromptTokens int `json:"promptTokens,omitempty"`
+	// TokensExact 表示上游有没有报 usage。
+	TokensExact bool `json:"tokensExact"`
 
 	// 上游 usage 里的分项计量。
 	// 这些是供应商自己记的账——分析器不推算，只如实搬运。
@@ -97,20 +94,28 @@ type Report struct {
 }
 
 // Summary 是跨请求的汇总。
+//
+// 汇总的是**构成**，不是计量：末轮的分类分布、各分类大小、条数。
+// token 只有一个数——上游自记的总量，如实搬运，不复算。
 type Summary struct {
-	Requests        int         `json:"requests"`
-	Models          []string    `json:"models"`
-	Protocols       []string    `json:"protocols"`
-	FinalChars      int         `json:"finalChars"`
-	FinalTokens     int         `json:"finalTokens"`
-	TokensExact     bool        `json:"tokensExact"`
-	PeakTokens      int         `json:"peakTokens"`
-	HasReasoning    bool        `json:"hasReasoning"`
-	ReasoningChars  int         `json:"reasoningChars"`
-	ToolSchemaChars int         `json:"toolSchemaChars"`
-	ToolCount       int         `json:"toolCount"`
-	TotalTokens     int         `json:"totalTokens"`
-	ToolUsage       []ToolUsage `json:"toolUsage"`
+	Requests  int      `json:"requests"`
+	Models    []string `json:"models"`
+	Protocols []string `json:"protocols"`
+	// FinalChars 是末轮上下文的字符总量。
+	FinalChars int `json:"finalChars"`
+	// FinalTokens 是末轮上游自记的输入 token 总数（如上游报了）。
+	FinalTokens int  `json:"finalTokens"`
+	TokensExact bool `json:"tokensExact"`
+	// PeakTokens 是所有轮次里上游自记的最大值。
+	PeakTokens int `json:"peakTokens"`
+	// HasReasoning 说明上下文里出现过推理内容。
+	HasReasoning bool `json:"hasReasoning"`
+	// ToolCount 是末轮带的工具定义数。
+	ToolCount int `json:"toolCount"`
+	// Categories 是末轮的分类构成——treemap 的第一层。
+	Categories []CategoryGroup `json:"categories"`
+	// ToolUsage 是跨请求的工具使用统计。
+	ToolUsage []ToolUsage `json:"toolUsage"`
 }
 
 // ParseCaptures 读取 ctxpipe 录制的 JSONL。
@@ -157,12 +162,11 @@ func BuildReport(captures []Capture, source string) *Report {
 		if len(c.Request) == 0 {
 			continue
 		}
-		comp, tools, msgs, hasReasoning := analyze(c)
+		tools, msgs, hasReasoning, blocks := analyze(c)
+		cats := groupBy(blocks)
 		total := 0
-		compTokens := 0
-		for _, x := range comp {
-			total += x.Chars
-			compTokens += x.Tokens
+		for _, g := range cats {
+			total += g.Size
 		}
 		details, events := buildDetails(c)
 		req := Request{
@@ -175,7 +179,7 @@ func BuildReport(captures []Capture, source string) *Report {
 			ToolCount:     len(tools),
 			BodyBytes:     c.BodyBytes,
 			TotalChars:    total,
-			Components:    comp,
+			Categories:    cats,
 			Tools:         tools,
 			Messages:      details,
 			ToolCalls:     events,
@@ -198,13 +202,6 @@ func BuildReport(captures []Capture, source string) *Report {
 		req.AudioTokens = ub.AudioTokens
 		req.ReasoningTokens = ub.ReasoningTokens
 		req.TotalInputTokens = ub.TotalInputTokens
-		// 两套 token 口径：
-		//   ComponentTokens —— 内容口径：各成分内容相加，回答「上下文里装了什么」
-		//   LayoutTokens    —— 消息模板口径：每条消息固定开销 + 完整 tool_calls
-		//                      JSON，与 OpenAI 计费口径一致
-		// 两者之差是模板开销（每条消息 3 token + tool_calls 包装结构）。
-		req.ComponentTokens = compTokens
-		req.LayoutTokens = layoutTokensOf(c)
 
 		allEvents = append(allEvents, events...)
 		models[c.Model] = true
@@ -229,18 +226,8 @@ func BuildReport(captures []Capture, source string) *Report {
 		r.Summary.TokensExact = last.TokensExact
 		r.Summary.HasReasoning = last.HasReasoning
 		r.Summary.ToolCount = last.ToolCount
+		r.Summary.Categories = last.Categories
 		r.Summary.ToolUsage = summarizeTools(allEvents)
-		for _, q := range r.Requests {
-			r.Summary.TotalTokens += q.ComponentTokens
-		}
-		for _, x := range last.Components {
-			switch x.Kind {
-			case "reasoning":
-				r.Summary.ReasoningChars = x.Chars
-			case "tool_def":
-				r.Summary.ToolSchemaChars = x.Chars
-			}
-		}
 		for _, q := range r.Requests {
 			if q.PromptTokens > r.Summary.PeakTokens {
 				r.Summary.PeakTokens = q.PromptTokens
@@ -251,266 +238,34 @@ func BuildReport(captures []Capture, source string) *Report {
 }
 
 // analyze 按协议拆解一次请求。
-func analyze(c Capture) ([]Component, []ToolSchema, int, bool) {
+//
+// 返回：工具定义、消息数、是否有推理、构成块。
+//
+// 构成块是**语义分类 + 可下钻**的（见 block.go）——
+// 分类回答「哪类东西占地方」，块回答「具体是哪一块」。
+func analyze(c Capture) ([]ToolSchema, int, bool, []Block) {
 	var body map[string]any
 	if err := json.Unmarshal(c.Request, &body); err != nil {
-		return nil, nil, 0, false
+		return nil, 0, false, nil
 	}
-	acc := newAcc()
 	tools := parseTools(body)
-	acc.addText("tool_def", toolsJSONOf(c))
+	blocks := buildBlocks(c)
 
 	msgs, _ := body["messages"].([]any)
-	switch c.Protocol {
-	case "anthropic":
-		acc.addText("system_prompt", textOf(body["system"]))
-		acc.addMedia(tokenizer.MediaPartsOf(body["system"]))
-		for _, m := range msgs {
-			mm, _ := m.(map[string]any)
-			role, _ := mm["role"].(string)
-			switch role {
-			case "user":
-				acc.addText("user", contentString(mm["content"]))
-				acc.addMedia(tokenizer.MediaPartsOf(mm["content"]))
-			case "assistant":
-				for _, blk := range blocks(mm["content"]) {
-					switch blk["type"] {
-					case "text":
-						acc.addText("assistant", str(blk["text"]))
-					case "thinking":
-						acc.addText("reasoning", str(blk["thinking"]))
-					case "tool_use":
-						acc.addText("tool_call", mustJSON(blk["input"]))
-					default:
-						acc.addText("assistant", mustJSON(blk))
-					}
-				}
-			}
-			// Anthropic 的工具结果在 user 消息里，用 tool_result 块承载。
-			for _, blk := range blocks(mm["content"]) {
-				if blk["type"] != "tool_result" {
-					continue
-				}
-				acc.addText("tool_result", contentString(blk["content"]))
-			}
-		}
-	case "responses":
-		acc.addText("system_prompt", str(body["instructions"]))
-		items, _ := body["input"].([]any)
-		for _, item := range items {
-			im, _ := item.(map[string]any)
-			typ, _ := im["type"].(string)
-			switch typ {
-			case "", "message":
-				role, _ := im["role"].(string)
-				if role == "" {
-					role = "user"
-				}
-				switch role {
-				case "system", "developer":
-					acc.addText("system_prompt", contentString(im["content"]))
-				case "user":
-					acc.addText("user", contentString(im["content"]))
-				case "assistant":
-					acc.addText("assistant", contentString(im["content"]))
-				default:
-					acc.addText(role, contentString(im["content"]))
-				}
-				acc.addMedia(tokenizer.MediaPartsOf(im["content"]))
-			case "function_call":
-				name, _ := im["name"].(string)
-				args, _ := im["arguments"].(string)
-				acc.addText("tool_call", args+name)
-			case "function_call_output":
-				acc.addText("tool_result", contentString(im["output"]))
-			case "reasoning":
-				var sb strings.Builder
-				for _, s := range blocks(im["summary"]) {
-					sb.WriteString(str(s["text"]))
-				}
-				acc.addText("reasoning", sb.String())
-			}
-		}
-	default:
-		for _, m := range msgs {
-			mm, _ := m.(map[string]any)
-			role, _ := mm["role"].(string)
-			switch role {
-			case "system":
-				acc.addText("system_prompt", contentString(mm["content"]))
-			case "developer":
-				acc.addText("developer", contentString(mm["content"]))
-			case "user":
-				acc.addText("user", contentString(mm["content"]))
-			case "assistant":
-				if s, ok := mm["content"].(string); ok && s != "" {
-					acc.addText("assistant", s)
-				}
-				for _, blk := range blocks(mm["content"]) {
-					switch blk["type"] {
-					case "text":
-						acc.addText("assistant", str(blk["text"]))
-					case "thinking", "reasoning":
-						acc.addText("reasoning", str(blk["thinking"])+str(blk["text"]))
-					}
-				}
-				// 部分 provider 把推理放在顶层 reasoning_content
-				if s, ok := mm["reasoning_content"].(string); ok && s != "" {
-					acc.addText("reasoning", s)
-				}
-				if s, ok := mm["reasoning"].(string); ok && s != "" {
-					acc.addText("reasoning", s)
-				}
-				if tcs, ok := mm["tool_calls"].([]any); ok {
-					for _, t := range tcs {
-						tm, _ := t.(map[string]any)
-						fn, _ := tm["function"].(map[string]any)
-						args, _ := fn["arguments"].(string)
-						name, _ := fn["name"].(string)
-						acc.addText("tool_call", args+name)
-					}
-				}
-			case "tool":
-				acc.addText("tool_result", contentString(mm["content"]))
-			}
-			// 多模态：图片 / 音频 / 文件各自成一项
-			acc.addMedia(tokenizer.MediaPartsOf(mm["content"]))
-		}
-	}
-
-	hasReasoning := acc.chars["reasoning"] > 0
-	// 消息条数按协议取：Responses 没有 messages 数组，数的是 input 项。
 	msgCount := len(msgs)
 	if c.Protocol == "responses" {
 		items, _ := body["input"].([]any)
 		msgCount = len(items)
 	}
-	return acc.list(), tools, msgCount, hasReasoning
-}
 
-type acc struct {
-	chars  map[string]int
-	tokens map[string]int
-	count  map[string]int
-	// exact 按成分记：这个成分的 token 是真分词还是规则估算。
-	// 分开记是因为图片/音频/文件按各自规则算（tile、按秒），
-	// 文本才是分词——一个估算的音频不该把 system_prompt 也标成非精确。
-	exact map[string]bool
-}
-
-func newAcc() *acc {
-	return &acc{
-		chars:  map[string]int{},
-		tokens: map[string]int{},
-		count:  map[string]int{},
-		exact:  map[string]bool{},
-	}
-}
-
-// add 记录一段内容：字符数与精确分词后的 token 数。
-func (a *acc) add(kind string, n int) {
-	if n <= 0 {
-		return
-	}
-	a.chars[kind] += n
-	a.count[kind]++
-}
-
-// addText 记录一段文本，同时累加 token 数。
-//
-// 文本走 cl100k 真分词，所以默认精确。
-func (a *acc) addText(kind, text string) {
-	if text == "" {
-		return
-	}
-	t, ok := tokenizer.Count(text)
-	if !ok {
-		a.exact[kind] = false
-	} else if _, seen := a.exact[kind]; !seen {
-		a.exact[kind] = true
-	}
-	a.add(kind, len(text))
-	a.tokens[kind] += t
-}
-
-// addMedia 记录多模态输入（图片/音频/文件）。
-//
-// parts 是该 content 里的全部多模态块，**按块自己的 Kind 分派**——
-// 不能由调用方指定 kind，否则一块图片会被同时记进 image/audio/file
-// 三行，token 直接翻三倍。
-//
-// 多模态块的 token 数按各自的规则算（图片按 tile、音频按秒），
-// 不走文本分词。字符数记 0——图片没有「字符」这个概念，
-// 填个估计值只会污染成分表。
-func (a *acc) addMedia(parts []tokenizer.MediaPart) {
-	for _, p := range parts {
-		if p.Tokens <= 0 {
-			continue
-		}
-		kind := mediaKind(p.Kind)
-		if kind == "" {
-			continue
-		}
-		if !p.Exact {
-			a.exact[kind] = false
-		} else if _, seen := a.exact[kind]; !seen {
-			a.exact[kind] = true
-		}
-		a.count[kind]++
-		a.tokens[kind] += p.Tokens
-	}
-}
-
-// mediaKind 把 tokenizer 的媒体种类映射成成分表里的类别名。
-// 未知的种类不记——宁可少一栏，不记错一栏。
-func mediaKind(k tokenizer.MediaKind) string {
-	switch k {
-	case tokenizer.MediaImage:
-		return "image"
-	case tokenizer.MediaAudio:
-		return "audio"
-	case tokenizer.MediaFile:
-		return "file"
-	default:
-		return ""
-	}
-}
-
-// list 按固定顺序输出成分表。
-func (a *acc) list() []Component {
-	order := []string{"system_prompt", "tool_def", "developer", "user", "assistant", "reasoning", "tool_call", "tool_result", "image", "audio", "file", "summary"}
-	out := []Component{}
-	for _, k := range order {
-		if a.count[k] > 0 {
-			out = append(out, a.component(k))
+	hasReasoning := false
+	for _, b := range blocks {
+		if strings.Contains(b.Label, "推理") {
+			hasReasoning = true
+			break
 		}
 	}
-	// 未登记的类别不丢
-	seen := map[string]bool{}
-	for _, k := range order {
-		seen[k] = true
-	}
-	rest := []string{}
-	for k := range a.count {
-		if !seen[k] {
-			rest = append(rest, k)
-		}
-	}
-	sort.Strings(rest)
-	for _, k := range rest {
-		out = append(out, a.component(k))
-	}
-	return out
-}
-
-func (a *acc) component(k string) Component {
-	return Component{
-		Kind:   k,
-		Count:  a.count[k],
-		Chars:  a.chars[k],
-		Tokens: a.tokens[k],
-		Exact:  a.exact[k],
-	}
+	return tools, msgCount, hasReasoning, blocks
 }
 
 // parseTools 解析工具定义。

@@ -38,12 +38,13 @@ func TestRenderProducesCompletePanel(t *testing.T) {
 
 	for _, want := range []string{
 		"<!DOCTYPE html>",
-		`id="cards"`,
 		`id="panel-composition"`,
 		`id="panel-evolution"`,
 		`id="panel-messages"`,
 		`id="panel-tools"`,
 		"const REPORT =",
+		"squarify",
+		"layoutTree",
 		"renderComposition",
 		"renderEvolution",
 		"renderMessages",

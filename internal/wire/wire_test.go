@@ -78,27 +78,20 @@ func TestParseCapturesRoundTrip(t *testing.T) {
 		t.Errorf("expected 2 tools, got %d", req.ToolCount)
 	}
 
-	compMap := map[string]Component{}
-	for _, c := range req.Components {
-		compMap[c.Kind] = c
+	// 构成块必须覆盖这六类——treemap 的第一层就是它们。
+	want := map[Category]bool{
+		CatSystem: false, CatTools: false, CatUser: false,
+		CatAssistant: false, CatTool: false,
 	}
-	if _, ok := compMap["system_prompt"]; !ok {
-		t.Error("missing system_prompt component")
+	for _, g := range req.Categories {
+		if _, ok := want[g.Category]; ok {
+			want[g.Category] = true
+		}
 	}
-	if _, ok := compMap["user"]; !ok {
-		t.Error("missing user component")
-	}
-	if _, ok := compMap["assistant"]; !ok {
-		t.Error("missing assistant component")
-	}
-	if _, ok := compMap["tool_call"]; !ok {
-		t.Error("missing tool_call component")
-	}
-	if _, ok := compMap["tool_result"]; !ok {
-		t.Error("missing tool_result component")
-	}
-	if _, ok := compMap["tool_def"]; !ok {
-		t.Error("missing tool_def component")
+	for cat, found := range want {
+		if !found {
+			t.Errorf("missing %s category", cat)
+		}
 	}
 }
 
@@ -139,12 +132,14 @@ func TestAnthropicComponentParsing(t *testing.T) {
 		t.Fatalf("BuildReport returned 0 requests; caps=%d protocol=%s", len(caps), caps[0].Protocol)
 	}
 	req := rep.Requests[0]
-	compMap := map[string]Component{}
-	for _, c := range req.Components {
-		compMap[c.Kind] = c
+	foundSystem := false
+	for _, g := range req.Categories {
+		if g.Category == CatSystem && g.Size > 0 {
+			foundSystem = true
+		}
 	}
-	if _, ok := compMap["system_prompt"]; !ok {
-		t.Error("anthropic: missing system_prompt (from top-level system field)")
+	if !foundSystem {
+		t.Error("anthropic: missing system category (from top-level system field)")
 	}
 	if !req.HasReasoning {
 		t.Error("anthropic: thinking block should set HasReasoning=true")

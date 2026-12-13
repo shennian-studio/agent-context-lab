@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>上下文报告 · {{.Report.Source}}</title>
+<title>上下文浏览器 · {{.Report.Source}}</title>
 <style>
   :root {
     --fg: #1a1a1a;
@@ -15,11 +15,12 @@
     --warning: #b45309;
     --error: #b91c1c;
     --c1: #2563eb;
-    --c2: #15803d;
-    --c3: #b45309;
+    --c2: #b45309;
+    --c3: #15803d;
     --c4: #7c3aed;
-    --c5: #0891b2;
-    --c6: #be185d;
+    --c5: #ea580c;
+    --c6: #0891b2;
+    --c7: #be185d;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -32,11 +33,12 @@
       --warning: #fbbf24;
       --error: #f87171;
       --c1: #60a5fa;
-      --c2: #4ade80;
-      --c3: #fbbf24;
+      --c2: #fbbf24;
+      --c3: #4ade80;
       --c4: #a78bfa;
-      --c5: #22d3ee;
-      --c6: #f472b6;
+      --c5: #fb923c;
+      --c6: #22d3ee;
+      --c7: #f472b6;
     }
   }
   * { box-sizing: border-box; }
@@ -45,32 +47,69 @@
     padding: 24px;
     font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
     color: var(--fg);
-    max-width: 1200px;
+    max-width: 1240px;
   }
   h1 { font-size: 20px; margin: 0 0 4px; }
-  h2 { font-size: 16px; margin: 32px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  h2 { font-size: 16px; margin: 28px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
   .sub { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
   .sub code { font-size: 12px; }
-  .cards { display: flex; flex-wrap: wrap; gap: 12px; }
-  .card {
-    flex: 1 1 150px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 12px 14px;
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
+  .tabs button {
+    font: inherit; padding: 8px 16px; cursor: pointer; border: none;
+    border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
   }
-  .card .label { color: var(--muted); font-size: 12px; }
-  .card .value { font-size: 22px; font-variant-numeric: tabular-nums; margin-top: 2px; }
-  .card .note { color: var(--muted); font-size: 11px; }
-  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); }
-  th:first-child, td:first-child { text-align: left; }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
-  tbody tr:last-child td { border-bottom: none; }
-  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; vertical-align: baseline; }
-  .bar { display: flex; height: 26px; border-radius: 5px; overflow: hidden; border: 1px solid var(--border); }
-  .bar > span { display: block; height: 100%; }
+  .tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  /* treemap */
+  .mapwrap { position: relative; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .map { display: block; width: 100%; }
+  .maprect { cursor: pointer; }
+  .maprect:hover { stroke: var(--fg); stroke-width: 1.5; }
+  .maplabel { pointer-events: none; font-size: 11px; fill: var(--fg); }
+  .maplabel.sub { font-size: 10px; fill: var(--muted); }
+  .maptip {
+    position: absolute; pointer-events: none; z-index: 20;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 9px; font-size: 12px; white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0,0,0,.12); opacity: 0; transition: opacity .1s;
+  }
+  .maptip.on { opacity: 1; }
+  .maptip .h { font-weight: 600; }
+  .maptip .f { color: var(--muted); font-variant-numeric: tabular-nums; }
+
   .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; font-size: 13px; }
   .legend span.k { color: var(--muted); }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; vertical-align: baseline; }
+
+  /* 块列表 */
+  .blocks { margin-top: 18px; }
+  .bgroup { margin-bottom: 14px; }
+  .bgroup > h3 { font-size: 13px; margin: 0 0 6px; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+  .bgroup > h3 .m { color: var(--muted); font-weight: 400; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .block {
+    border: 1px solid var(--border); border-radius: 6px; margin-bottom: 6px;
+    background: transparent;
+  }
+  .block > summary {
+    cursor: pointer; padding: 8px 12px; list-style: none;
+    display: flex; gap: 10px; align-items: baseline; font-size: 13px;
+  }
+  .block > summary::-webkit-details-marker { display: none; }
+  .block > summary::before { content: '▸'; color: var(--muted); font-size: 10px; }
+  .block[open] > summary::before { content: '▾'; }
+  .block .bl { font-weight: 500; }
+  .block .bs { color: var(--muted); font-size: 12px; margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .block .bp { color: var(--muted); font-size: 12px; }
+  .block pre {
+    margin: 0; padding: 10px 12px; border-top: 1px solid var(--border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    white-space: pre-wrap; word-break: break-word; max-height: 420px; overflow: auto;
+    background: var(--surface);
+  }
+
+  /* 时间线 */
   .turns { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
   .turns button {
     font: inherit; font-size: 13px; padding: 5px 13px; cursor: pointer;
@@ -78,6 +117,13 @@
     background: transparent; color: var(--fg);
   }
   .turns button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tbody tr:last-child td { border-bottom: none; }
+  .bar { display: flex; height: 26px; border-radius: 5px; overflow: hidden; border: 1px solid var(--border); }
+  .bar > span { display: block; height: 100%; }
   .msg { border-left: 2px solid var(--border); padding: 6px 0 6px 12px; margin-bottom: 8px; }
   .msg .head { display: flex; gap: 10px; align-items: baseline; font-size: 12px; }
   .msg .role { font-weight: 600; }
@@ -89,32 +135,21 @@
     margin-top: 3px; color: var(--fg);
   }
   .muted { color: var(--muted); }
-  .ok { color: var(--success); }
-  .warn { color: var(--warning); }
-  .panel { display: none; }
-  .panel.active { display: block; }
-  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
-  .tabs button {
-    font: inherit; padding: 8px 16px; cursor: pointer; border: none;
-    border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
-  }
-  .tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+  .note { color: var(--muted); font-size: 12px; margin-top: 10px; }
 </style>
 </head>
 <body>
 
-<h1>上下文报告 · 线格式（真值）</h1>
+<h1>上下文浏览器</h1>
 <div class="sub">
   来源 <code>{{.Report.Source}}</code> ·
   生成于 {{.Report.GeneratedAt}} ·
-  成分占比按字符算；token 列按 <code>{{.Report.Tokenizer}}</code> 分词，仅供横向比较
+  块大小按字符算（provider 无关）；token 只用上游自记的总量
 </div>
 
-<div class="cards" id="cards"></div>
-
 <div class="tabs" id="tabs">
-  <button data-tab="composition" aria-selected="true">组成</button>
-  <button data-tab="evolution" aria-selected="false">演进</button>
+  <button data-tab="composition" aria-selected="true">上下文构成</button>
+  <button data-tab="evolution" aria-selected="false">演进时间线</button>
   <button data-tab="messages" aria-selected="false">消息</button>
   <button data-tab="tools" aria-selected="false">工具</button>
 </div>
@@ -126,164 +161,336 @@
 
 <script>
 const REPORT = {{.Data}};
-const COLORS = ['var(--c1)','var(--c2)','var(--c3)','var(--c4)','var(--c5)','var(--c6)'];
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&','<':'<','>':'>','"':'"'}[c]));
 const num = n => (n ?? 0).toLocaleString('en-US');
-const pct = (p, t) => t ? (p / t * 100).toFixed(1) + '%' : '0.0%';
 const lastReq = REPORT.requests[REPORT.requests.length - 1];
 
-// 口径说明。
-//
-// 成分占比按**字符**算——字符是请求体里客观存在的量，与上游用什么
-// 分词器无关。token 列按 cl100k 分词，只用来横向比较各成分的体量，
-// 不代表模型眼里的真实计数（各家上游用自己的词表）。
-function structureNote() {
-  const up = lastReq.tokensExact
-    ? `上游自记 prompt token ${num(lastReq.promptTokens)}（权威总量）。`
-    : '上游未返回 usage，总量不可得。';
-  return `${up}成分占比按字符算；token 列按 ${REPORT.tokenizer} 分词，只用于横向比较各成分体量。`;
+// 分类配色：与 dsh-context 的语义分类一一对应。
+// 固定开销（system/tools）用冷色，对话类用暖色。
+const CAT_COLOR = {
+  system:    'var(--c1)',
+  tools:     'var(--c2)',
+  user:      'var(--c3)',
+  inject:    'var(--c4)',
+  skill:     'var(--c5)',
+  assistant: 'var(--c6)',
+  tool:      'var(--c7)',
+};
+const CAT_LABEL = {
+  system: '系统提示词', tools: '工具定义', user: '用户输入',
+  inject: '注入上下文', skill: '技能注入', assistant: '助手回复', tool: '工具调用',
+};
+
+// ── squarify treemap 布局（Bruls/Huizing/van Wijk）────────────────
+// 两层：先给分类布局，再在分类矩形内给块布局。
+const GAP = 2, FRAME = 1, PAD = 2, HEAD = 16;
+
+function squarify(items, box) {
+  const sized = items.filter(it => it.size > 0).sort((a, b) => b.size - a.size);
+  let total = 0;
+  for (const it of sized) total += it.size;
+  if (total <= 0 || box.w <= 0 || box.h <= 0) return [];
+  const scale = box.w * box.h / total;
+  const entries = sized.map(it => ({ it, a: it.size * scale }));
+  const out = [];
+  let rem = { ...box };
+  let row = [];
+
+  const worst = (areas, side) => {
+    let sum = 0;
+    for (const a of areas) sum += a;
+    const thick = sum / side;
+    let bad = 0;
+    for (const a of areas) {
+      const len = a / thick;
+      const ratio = len > thick ? len / thick : thick / len;
+      if (ratio > bad) bad = ratio;
+    }
+    return bad;
+  };
+
+  const flush = () => {
+    let sum = 0;
+    for (const r of row) sum += r.a;
+    if (rem.w >= rem.h) {
+      const thick = sum / rem.h;
+      let y = rem.y;
+      for (const r of row) {
+        const len = r.a / thick;
+        out.push({ item: r.it, rect: { x: rem.x, y, w: thick, h: len } });
+        y += len;
+      }
+      rem = { x: rem.x + thick, y: rem.y, w: rem.w - thick, h: rem.h };
+    } else {
+      const thick = sum / rem.w;
+      let x = rem.x;
+      for (const r of row) {
+        const len = r.a / thick;
+        out.push({ item: r.it, rect: { x, y: rem.y, w: len, h: thick } });
+        x += len;
+      }
+      rem = { x: rem.x, y: rem.y + thick, w: rem.w, h: rem.h - thick };
+    }
+    row = [];
+  };
+
+  for (const entry of entries) {
+    if (row.length > 0) {
+      const side = Math.min(rem.w, rem.h);
+      const without = worst(row.map(r => r.a), side);
+      if (worst([...row.map(r => r.a), entry.a], side) > without) flush();
+    }
+    row.push(entry);
+  }
+  flush();
+  return out;
 }
 
-// ---------- 概览卡片 ----------
-function renderCards() {
-  const s = REPORT.summary;
-  const cards = [
-    ['请求', num(s.requests), s.models.join(', ') + ' · ' + s.protocols.join(', ')],
-    ['末次 prompt token', num(s.finalTokens), s.tokensExact ? '上游自记，精确' : '上游未返回 usage'],
-    ['峰值 prompt token', num(s.peakTokens), '跨全部请求'],
-    ['工具定义', num(s.toolCount), num(s.toolSchemaChars) + ' 字符'],
-    ['内容口径合计', num(lastReq.componentTokens), '各成分内容相加'],
-    ['模板开销', num(lastReq.layoutTokens - lastReq.componentTokens), '消息固定开销 + tool_calls 包装'],
-  ];
-  document.getElementById('cards').innerHTML = cards.map(([l, v, n]) =>
-    `<div class="card"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div><div class="note">${esc(n)}</div></div>`
-  ).join('');
+function layoutTree(cats, w, h) {
+  const out = [];
+  for (const lc of squarify(cats, { x: 0, y: 0, w, h })) {
+    const rw = lc.rect.w - GAP, rh = lc.rect.h - GAP;
+    if (rw < 6 || rh < 6) continue;
+    const showHead = rw >= 56 && rh >= 40;
+    const headH = showHead ? HEAD : 0;
+    const iw = rw - 2 * FRAME - 2 * PAD, ih = rh - 2 * FRAME - headH - 2 * PAD;
+    const blocks = [];
+    if (iw >= 6 && ih >= 6) {
+      for (const lb of squarify(lc.item.blocks, { x: 0, y: 0, w: iw, h: ih })) {
+        const bw = lb.rect.w - GAP, bh = lb.rect.h - GAP;
+        if (bw < 6 || bh < 6) continue;
+        blocks.push({
+          b: lb.item,
+          x: PAD + lb.rect.x, y: headH + PAD + lb.rect.y, w: bw, h: bh,
+          px: lc.rect.x + GAP / 2 + FRAME + PAD + lb.rect.x,
+          py: lc.rect.y + GAP / 2 + FRAME + headH + PAD + lb.rect.y,
+        });
+      }
+    }
+    out.push({ c: lc.item, x: lc.rect.x + GAP / 2, y: lc.rect.y + GAP / 2, w: rw, h: rh, showHead, blocks });
+  }
+  return out;
 }
 
-// ---------- 组成 ----------
+// ── 组成视图：treemap + 可下钻的块列表 ──────────────────────────
+let MAP_CATS = [];
+
 function renderComposition() {
-  const comps = lastReq.components;
-  const totalChars = comps.reduce((a, c) => a + c.chars, 0);
-  let bar = comps.map((c, i) =>
-    `<span style="width:${pct(c.chars, totalChars)};background:${COLORS[i % COLORS.length]}" title="${esc(c.kind)} ${pct(c.chars, totalChars)}"></span>`
+  const cats = (lastReq.categories || []).filter(c => (c.blocks || []).length > 0);
+  MAP_CATS = cats;
+  const total = cats.reduce((a, c) => a + c.size, 0);
+
+  const W = 1180, H = 380;
+  const tree = layoutTree(cats, W, H);
+
+  let rects = '';
+  for (const lc of tree) {
+    const col = CAT_COLOR[lc.c.category] || 'var(--muted)';
+    const pctv = total > 0 ? (lc.c.size / total * 100) : 0;
+    rects += `<rect class="maprect" x="${lc.x}" y="${lc.y}" width="${lc.w}" height="${lc.h}"
+      fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="1"
+      data-tip="${esc(lc.c.label)}|${num(lc.c.size)} 字符 · ${pctv.toFixed(1)}% · ${lc.c.count} 条"
+      data-cat="${esc(lc.c.category)}"></rect>`;
+    if (lc.showHead) {
+      rects += `<text class="maplabel" x="${lc.x + 6}" y="${lc.y + 12}">${esc(lc.c.label)}</text>`;
+      rects += `<text class="maplabel sub" x="${lc.x + 6}" y="${lc.y + 25}">${pctv.toFixed(1)}% · ${num(lc.c.size)} 字符</text>`;
+    }
+    for (const lb of lc.blocks) {
+      const bp = total > 0 ? (lb.b.size / total * 100) : 0;
+      const tip = lb.b.count > 1
+        ? `${esc(lb.b.label)} ×${lb.b.count}|${num(lb.b.size)} 字符 · ${bp.toFixed(1)}%`
+        : `${esc(lb.b.label)}|${num(lb.b.size)} 字符 · ${bp.toFixed(1)}%`;
+      rects += `<rect class="maprect" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}"
+        fill="${col}" fill-opacity="0.55" stroke="${col}" stroke-width="0.5"
+        data-tip="${tip}" data-key="${esc(lb.b.key)}"></rect>`;
+      if (lb.w >= 60 && lb.h >= 16) {
+        rects += `<text class="maplabel sub" x="${lb.x + 5}" y="${lb.y + 12}">${esc(lb.b.label.slice(0, 14))}</text>`;
+      }
+    }
+  }
+
+  const legend = cats.map(c =>
+    `<span><span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>${esc(c.label)} <span class="k">${num(c.size)} 字符</span></span>`
   ).join('');
 
-  const legend = comps.map((c, i) =>
-    `<span><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${esc(c.kind)} <span class="muted">${pct(c.chars, totalChars)}</span></span>`
-  ).join('');
-
-  const rows = comps.map((c, i) =>
-    `<tr><td><span class="swatch" style="background:${COLORS[i % COLORS.length]}"></span>${esc(c.kind)}</td>
-     <td>${num(c.count)}</td><td>${num(c.chars)}</td><td>${pct(c.chars, totalChars)}</td>
-     <td>${num(c.tokens)}${c.exact ? '' : ' <span class="muted" title="按各自规则估算，非分词结果">~</span>'}</td></tr>`).join('');
-
-  const inexact = comps.filter(c => !c.exact).map(c => c.kind);
+  // 块列表：点开看真实内容
+  const groups = cats.map(c => {
+    const items = (c.blocks || []).map(b => `
+      <details class="block" id="blk-${esc(b.key)}">
+        <summary>
+          <span class="bl">${esc(b.label)}</span>
+          <span class="bp">${b.count > 1 ? '×' + b.count : ''}</span>
+          <span class="bs">${num(b.size)} 字符</span>
+        </summary>
+        <pre>${esc(b.content || b.preview || '')}</pre>
+      </details>`).join('');
+    return `<div class="bgroup"><h3>
+        <span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>
+        ${esc(c.label)}
+        <span class="m">${num(c.size)} 字符 · ${c.count} 条</span>
+      </h3>${items}</div>`;
+  }).join('');
 
   document.getElementById('panel-composition').innerHTML = `
-    <div class="bar">${bar}</div>
+    <div class="mapwrap">
+      <svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${rects}</svg>
+      <div class="maptip" id="maptip"></div>
+    </div>
     <div class="legend">${legend}</div>
-    <table style="margin-top:18px">
-      <thead><tr><th>成分</th><th>条目</th><th>字符</th><th>字符占比</th><th>token</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-    <p class="sub" style="margin-top:12px">
-      ${esc(structureNote())}${inexact.length ? ` 带 ~ 的成分（${esc(inexact.join('、'))}）不是分词结果——按各自规则估算。` : ''}
-    </p>`;
-}
+    <div class="note">方块面积 = 字符数。点方块看内容，展开下面任意条目看原文。</div>
+    <div class="blocks">${groups}</div>
+  `;
 
-// ---------- 演进 ----------
-function renderEvolution() {
-  const rs = REPORT.requests;
-  const max = Math.max(...rs.map(r => r.promptTokens || r.componentTokens || 0), 1);
-  const W = 1000, H = 260, PADL = 64, PADB = 34, PADT = 14;
-  const innerW = W - PADL - 12, innerH = H - PADT - PADB;
-  const bw = innerW / rs.length;
-
-  let bars = '', xlabels = '', grid = '';
-  for (let g = 0; g <= 4; g++) {
-    const y = PADT + innerH - (innerH * g / 4);
-    const v = Math.round(max * g / 4);
-    grid += `<line x1="${PADL}" y1="${y}" x2="${W - 12}" y2="${y}" stroke="var(--border)" stroke-width="1"/>`;
-    grid += `<text x="${PADL - 8}" y="${y + 4}" text-anchor="end" font-size="12" fill="var(--muted)">${num(v)}</text>`;
-  }
-  rs.forEach((r, i) => {
-    const v = r.promptTokens || r.componentTokens || 0;
-    const h = Math.max(innerH * v / max, 1);
-    const x = PADL + i * bw + bw * 0.2, w = bw * 0.6;
-    const y = PADT + innerH - h;
-    const exact = r.tokensExact ? '' : ' stroke="var(--warning)" stroke-dasharray="3 2"';
-    bars += `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="var(--c1)"${exact} rx="2"><title>#${r.seq} ${num(v)} token</title></rect>`;
-    bars += `<text x="${x + w / 2}" y="${y - 5}" text-anchor="middle" font-size="11" fill="var(--muted)">${num(v)}</text>`;
-    xlabels += `<text x="${x + w / 2}" y="${H - 12}" text-anchor="middle" font-size="11" fill="var(--muted)">#${r.seq}</text>`;
+  // hover tip
+  const tip = document.getElementById('maptip');
+  const wrap = document.querySelector('.mapwrap');
+  document.querySelectorAll('.maprect').forEach(el => {
+    el.addEventListener('mousemove', ev => {
+      const [head, fig] = (el.getAttribute('data-tip') || '').split('|');
+      tip.innerHTML = `<div class="h">${head}</div><div class="f">${fig || ''}</div>`;
+      const r = wrap.getBoundingClientRect();
+      let x = ev.clientX - r.left + 14;
+      if (x + 240 > r.width) x = ev.clientX - r.left - 240;
+      tip.style.left = x + 'px';
+      tip.style.top = (ev.clientY - r.top + 12) + 'px';
+      tip.classList.add('on');
+    });
+    el.addEventListener('mouseleave', () => tip.classList.remove('on'));
   });
 
-  const rows = rs.map(r => `<tr><td>#${r.seq}</td><td>${num(r.messageCount)}</td><td>${num(r.totalChars)}</td>
-    <td>${r.deltaFromPrev >= 0 ? '+' : ''}${num(r.deltaFromPrev)}</td>
-    <td>${r.promptTokens ? num(r.promptTokens) : '<span class="muted">未计</span>'}</td>
-    <td>${num(r.componentTokens)}</td><td>${num(r.layoutTokens)}</td></tr>`).join('');
-
-  document.getElementById('panel-evolution').innerHTML = `
-    <svg viewBox="0 0 ${W} ${H}" width="100%" style="max-height:300px">${grid}${bars}${xlabels}</svg>
-    <table style="margin-top:16px">
-      <thead><tr><th>轮次</th><th>消息</th><th>字符</th><th>字符增量</th><th>上游 token</th><th>内容口径</th><th>模板口径</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>`;
+  // 点 treemap 里的块 → 展开对应条目并滚动过去
+  document.querySelectorAll('.maprect[data-key]').forEach(el => {
+    el.addEventListener('click', () => {
+      const id = 'blk-' + el.getAttribute('data-key');
+      const target = document.getElementById(id);
+      if (!target) return;
+      target.open = true;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  });
 }
 
-// ---------- 消息 ----------
-let curTurn = REPORT.requests.length - 1;
+// ── 演进视图：逐请求堆叠条 + 时间线 ────────────────────────────
+let curTurn = 0;
+
+function renderEvolution() {
+  const rs = REPORT.requests;
+  const turns = rs.map((r, i) =>
+    `<button data-turn="${i}" aria-pressed="${i === curTurn}">#${r.seq} · ${num(r.totalChars)} 字符</button>`
+  ).join('');
+
+  const r = rs[curTurn];
+  const cats = (r.categories || []).filter(c => c.size > 0);
+  const total = cats.reduce((a, c) => a + c.size, 0);
+
+  const bar = cats.map(c =>
+    `<span style="background:${CAT_COLOR[c.category] || 'var(--muted)'}; width:${total ? c.size / total * 100 : 0}%"
+       title="${esc(c.label)} · ${num(c.size)} 字符"></span>`
+  ).join('');
+
+  const legend = cats.map(c =>
+    `<span><span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>${esc(c.label)} <span class="k">${num(c.size)}</span></span>`
+  ).join('');
+
+  // 时间线：每轮一行，堆叠条 + 变化
+  const rows = rs.map((q, i) => {
+    const tc = (q.categories || []).filter(c => c.size > 0);
+    const tt = tc.reduce((a, c) => a + c.size, 0);
+    const mini = tc.map(c =>
+      `<span style="background:${CAT_COLOR[c.category] || 'var(--muted)'}; width:${tt ? c.size / tt * 100 : 0}%"
+         title="${esc(c.label)}"></span>`
+    ).join('');
+    const d = q.deltaFromPrev;
+    const dTxt = i === 0 ? '' : `<span class="${d > 0 ? 'muted' : 'muted'}">${d > 0 ? '+' : ''}${num(d)}</span>`;
+    return `<tr data-turn="${i}" style="cursor:pointer">
+      <td>#${q.seq}</td>
+      <td style="text-align:left">${esc((q.timestamp || '').slice(11, 19))}</td>
+      <td>${num(q.messageCount)}</td>
+      <td>${num(q.totalChars)}</td>
+      <td>${dTxt}</td>
+      <td style="width:220px"><div class="bar" style="height:12px">${mini}</div></td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('panel-evolution').innerHTML = `
+    <div class="turns">${turns}</div>
+    <h2>第 #${r.seq} 轮的构成</h2>
+    <div class="bar">${bar}</div>
+    <div class="legend">${legend}</div>
+    <div class="note">${num(total)} 字符${r.tokensExact ? ' · 上游自记 ' + num(r.promptTokens) + ' token' : ''}</div>
+    <h2>逐轮演进</h2>
+    <table>
+      <thead><tr><th>轮次</th><th style="text-align:left">时间</th><th>消息</th><th>字符</th><th>变化</th><th style="text-align:left">构成</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+
+  document.querySelectorAll('[data-turn]').forEach(el => {
+    el.addEventListener('click', () => {
+      curTurn = Number(el.getAttribute('data-turn'));
+      renderEvolution();
+    });
+  });
+}
+
+// ── 消息视图 ─────────────────────────────────────────────────
 function renderMessages() {
   const rs = REPORT.requests;
   const turns = rs.map((r, i) =>
-    `<button data-i="${i}" aria-pressed="${i === curTurn}">#${r.seq} · ${num(r.promptTokens || r.componentTokens)} tok</button>`).join('');
-
+    `<button data-turn="${i}" aria-pressed="${i === curTurn}">#${r.seq}</button>`
+  ).join('');
   const r = rs[curTurn];
   const msgs = (r.messages || []).map(m => {
     const kindLabel = { text: '文本', reasoning: '推理', tool_call: '工具调用', tool_result: '工具结果' }[m.kind] || m.kind;
     const tool = m.toolName ? ` · ${esc(m.toolName)}` : '';
     const preview = m.preview ? `<div class="preview">${esc(m.preview)}${m.truncated ? '…' : ''}</div>` : '';
-    return `<div class="msg"><div class="head">
+    return `<div class="msg">
+      <div class="head">
         <span class="role">${esc(m.role)}</span>
         <span class="kind">${esc(kindLabel)}${tool}</span>
-        <span class="size">${num(m.chars)} 字符 · ${num(m.tokens)} token</span>
-      </div>${preview}</div>`;
+        <span class="size">${num(m.chars)} 字符</span>
+      </div>${preview}
+    </div>`;
   }).join('');
 
   document.getElementById('panel-messages').innerHTML = `
     <div class="turns">${turns}</div>
-    <p class="sub">第 ${r.seq} 轮请求 · ${num(r.messageCount)} 条消息 · ${num(r.totalChars)} 字符 · ${num(r.promptTokens || r.componentTokens)} token</p>
-    ${msgs || '<p class="muted">这一轮没有消息明细</p>'}`;
-
-  document.querySelectorAll('.turns button').forEach(b => {
-    b.onclick = () => { curTurn = +b.dataset.i; renderMessages(); };
+    <h2>第 #${r.seq} 轮的消息（${r.messages.length} 条）</h2>
+    ${msgs || '<div class="muted">这一轮没有消息明细。</div>'}
+  `;
+  document.querySelectorAll('[data-turn]').forEach(el => {
+    el.addEventListener('click', () => {
+      curTurn = Number(el.getAttribute('data-turn'));
+      renderMessages();
+    });
   });
 }
 
-// ---------- 工具 ----------
+// ── 工具视图 ─────────────────────────────────────────────────
 function renderTools() {
   const defs = lastReq.tools || [];
   const usage = REPORT.summary.toolUsage || [];
   const defRows = defs.map(t => `<tr><td>${esc(t.name)}</td><td>${num(t.descriptionChars)}</td><td>${num(t.paramsChars)}</td><td>${num(t.totalChars)}</td></tr>`).join('');
-  const useRows = usage.map(u => `<tr><td>${esc(u.tool)}</td><td>${num(u.calls)}</td><td>${num(u.argsChars)}</td><td>${num(u.argsTokens)}</td></tr>`).join('');
+  const useRows = usage.map(u => `<tr><td>${esc(u.tool)}</td><td>${num(u.calls)}</td><td>${num(u.argsChars)}</td></tr>`).join('');
 
   document.getElementById('panel-tools').innerHTML = `
-    <h2 style="margin-top:0">实际发出去的工具定义</h2>
-    ${defs.length ? `<table><thead><tr><th>工具</th><th>description</th><th>schema</th><th>合计字符</th></tr></thead><tbody>${defRows}</tbody></table>`
-      : '<p class="muted">这一轮没有工具定义</p>'}
-    <h2>工具调用统计（跨请求）</h2>
-    ${usage.length ? `<table><thead><tr><th>工具</th><th>调用次数</th><th>参数字符</th><th>参数 token</th></tr></thead><tbody>${useRows}</tbody></table>`
-      : '<p class="muted">没有工具调用</p>'}`;
+    <h2>工具定义（末轮 ${defs.length} 个）</h2>
+    <table><thead><tr><th>工具</th><th>描述字符</th><th>参数字符</th><th>合计</th></tr></thead>
+      <tbody>${defRows || '<tr><td colspan="4" class="muted">无</td></tr>'}</tbody></table>
+    <h2>工具调用（跨请求）</h2>
+    <table><thead><tr><th>工具</th><th>次数</th><th>参数字符</th></tr></thead>
+      <tbody>${useRows || '<tr><td colspan="3" class="muted">无</td></tr>'}</tbody></table>
+  `;
 }
 
-// ---------- 标签页 ----------
-document.querySelectorAll('.tabs button').forEach(b => {
-  b.onclick = () => {
-    document.querySelectorAll('.tabs button').forEach(x => x.setAttribute('aria-selected', String(x === b)));
-    document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + b.dataset.tab));
-  };
+// ── tab 切换 ────────────────────────────────────────────────
+document.getElementById('tabs').addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-tab]');
+  if (!btn) return;
+  document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-selected', String(b === btn)));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + btn.dataset.tab));
 });
 
-renderCards();
 renderComposition();
 renderEvolution();
 renderMessages();
