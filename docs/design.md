@@ -40,13 +40,30 @@
 | 组件 | 位置 | 职责 |
 |---|---|---|
 | **录制层** | `cmd/ctxpipe` | 本地 HTTP 服务。录下请求体与响应体；**按路径识别协议**（`/v1/messages` → anthropic，`/v1/responses` → responses，`/v1/chat/completions` → openai） |
+| **中间代理** | `internal/proxy`、`cmd/ctxlab proxy` | 站在宿主与上游之间：进来 → **协议官方 SDK 反序列化** → 分析 → 序列化 → 发上游。转发默认走原始字节 |
 | **mock 供应商** | `internal/provider` | OpenAI / Anthropic 兼容的模型服务：`/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/messages/count_tokens`，usage 为真实 token |
 | **分词器** | `internal/tokenizer` | cl100k_base 精确分词。**只服务 mock 供应商**（让它像真上游一样报 usage）；分析侧不用 |
 | **脱敏** | `internal/redact` | 字节级打码密钥字段，不扰动其余字节 |
 | **分析层** | `internal/wire` | 切分请求体 → **语义分类 + 构成块** / 工具定义 / 演进 / 消息明细；读响应 usage → 上游自记的总量 |
 | **Web 面板** | `internal/web` | 自包含单文件 HTML，四个标签页。组成视图是 **treemap**（squarify 两层嵌套） |
 | **CLI** | `cmd/ctxlab wire` / `web` | 终端渲染 + JSON 输出 + HTML 面板 |
-| **回归** | `scripts/mock-e2e.sh`、`scripts/capability-e2e.sh`、`scripts/protocol-e2e.sh` | 主线：起 mock → 真跑 omp → 断言上下文叠加与分类切分；能力线：打 mock 供应商断言协议表面 60 项；协议线：录三套协议 → 跑分析器 → 断言每套的语义分类正确 |
+| **回归** | `scripts/mock-e2e.sh`、`scripts/capability-e2e.sh`、`scripts/protocol-e2e.sh`、`scripts/proxy-e2e.sh` | 主线：起 mock → 真跑 omp → 断言上下文叠加与分类切分；能力线：打 mock 供应商断言协议表面 60 项；协议线：录三套协议 → 跑分析器 → 断言每套的语义分类正确；代理线：三套协议走通全链路 + 转发字节透明 |
+
+### 中间代理：为什么用官方 SDK，为什么不转发 SDK 的输出
+
+**用官方 SDK 反序列化**：手搓的 JSON 结构只是「我们以为的协议」，
+官方 SDK 的类型定义是「协议实际的形状」。两者差在联合类型的字段组合、
+omitempty 规则、多模态块的嵌套结构——差一处，切出来的构成就跟着错。
+
+依赖：`github.com/anthropics/anthropic-sdk-go` v1.84.0、
+`github.com/openai/openai-go` v1.12.0。
+
+**转发走原始字节，不走 SDK 往返**：实测 SDK 往返会重排键、
+**丢掉它不认识的字段**（`weird_unknown_field` 直接消失）。
+代理是观测工具，不是改写工具——`--rewrite` 开关留着做实验，默认关。
+
+**不拦流量**：路径不认识就原样转发；SDK 解析失败也照样转发。
+宿主可能是对的，SDK 可能漏了新字段。拦住流量比转发出去更糟。
 
 ### 一条已撤销的不变量
 

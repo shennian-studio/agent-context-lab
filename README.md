@@ -198,6 +198,45 @@ mock 供应商要能服务真实 agent 宿主。各家的 baseURL 注入点不�
 treemap 的方块面积是**字符数**——精确、provider 无关、线格式上直接就有。
 hover 出 tip（字符数 + 占比），点方块跳到对应条目展开看原文。
 
+## 中间代理
+
+```bash
+# 站在宿主与上游之间：进来 → 反序列化 → 分析 → 序列化 → 发上游
+./ctxlab proxy --listen 127.0.0.1:8787 --upstream https://api.openai.com
+```
+
+宿主把 baseURL 指到代理，代理用**协议官方 SDK**（`anthropic-sdk-go` / `openai-go`）
+反序列化请求、分析它携带的上下文、再转发给上游。
+
+**为什么用官方 SDK**：手搓的 JSON 结构只是「我们以为的协议」，
+官方 SDK 的类型定义是「协议实际的形状」。联合类型的字段组合、
+omitempty 规则、多模态块的嵌套——差一处，切出来的构成就跟着错。
+
+**转发默认走原始字节**，不走 SDK 往返序列化。理由是实测出来的：
+SDK 往返会重排键、**丢掉它不认识的字段**（`weird_unknown_field` 直接消失）。
+代理是观测工具，不是改写工具——`--rewrite` 开关留着做实验，默认关。
+
+分析结果从 `GET /__ctxlab/summaries` 取：
+
+```json
+[
+  {
+    "protocol": "openai",
+    "model": "gpt-4o",
+    "messageCount": 5,
+    "toolCount": 1,
+    "systemChars": 29,
+    "userChars": 25,
+    "assistantChars": 31,
+    "toolChars": 3,
+    "totalChars": 88
+  }
+]
+```
+
+**代理不认识路径时不拦流量**——原样转发。SDK 解析失败也照样转发：
+宿主可能是对的，SDK 可能漏了新字段。拦住流量比转发出去更糟。
+
 ## 计量口径
 
 **本项目研究的是上下文结构，不是各家模型的 token 账。**

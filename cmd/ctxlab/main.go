@@ -13,11 +13,13 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/chentianxiong123/agent-context-lab/internal/proxy"
 	"github.com/chentianxiong123/agent-context-lab/internal/web"
 	"github.com/chentianxiong123/agent-context-lab/internal/wire"
 )
@@ -32,6 +34,8 @@ func main() {
 		runWire(os.Args[2:])
 	case "web":
 		runWeb(os.Args[2:])
+	case "proxy":
+		runProxy(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -47,17 +51,53 @@ func usage() {
 用法:
   ctxlab wire <capture.jsonl...> [--json <out.json>]
   ctxlab web  <capture.jsonl...> [--out <out.html>]
+  ctxlab proxy [--listen <addr>] [--upstream <baseURL>] [--rewrite]
 
 子命令:
   wire    解析 ctxpipe 录下的线上请求体 —— 真值，无需重建
   web     生成自包含的 HTML 面板（数据、样式、脚本全内嵌，浏览器直接打开）
+  proxy   中间代理：进来 → 反序列化 → 分析 → 序列化 → 发上游
 
 选项:
-  --json <路径>   同时输出 JSON（供 Web 面板消费）
-  --out  <路径>   HTML 输出路径（默认 stdout）
+  --json <路径>       同时输出 JSON（供 Web 面板消费）
+  --out  <路径>       HTML 输出路径（默认 stdout）
+  --listen <地址>     代理监听地址（默认 127.0.0.1:8787）
+  --upstream <URL>    上游 baseURL；不设则只分析不转发
+  --rewrite           转发 SDK 往返序列化后的字节（默认转原始字节）
 
 只读工具：不会写入或修改任何宿主状态。
 `)
+}
+
+// runProxy 起中间代理。
+//
+// 代理站在宿主与上游之间：拿到请求、用协议官方 SDK 反序列化、
+// 分析上下文构成、再发给上游。
+//
+// 默认转发**原始字节**——SDK 那条路用来读结构，不是用来改请求。
+func runProxy(args []string) {
+	fs := flag.NewFlagSet("proxy", flag.ExitOnError)
+	listen := fs.String("listen", "127.0.0.1:8787", "监听地址")
+	upstream := fs.String("upstream", "", "上游 baseURL；不设则只分析不转发")
+	rewrite := fs.Bool("rewrite", false, "转发 SDK 往返序列化后的字节")
+	fs.Parse(args)
+
+	srv := proxy.NewServer(proxy.Options{
+		Upstream: *upstream,
+		Rewrite:  *rewrite,
+	})
+	if *upstream == "" {
+		fmt.Fprintf(os.Stderr, "ctxlab proxy：未设 --upstream，只分析不转发\n")
+	} else {
+		fmt.Fprintf(os.Stderr, "ctxlab proxy：转发到 %s\n", *upstream)
+	}
+	fmt.Fprintf(os.Stderr, "ctxlab proxy：监听 %s\n", *listen)
+	fmt.Fprintf(os.Stderr, "ctxlab proxy：构成摘要接口 GET /__ctxlab/summaries\n")
+
+	if err := http.ListenAndServe(*listen, srv.Handler()); err != nil {
+		fmt.Fprintf(os.Stderr, "ctxlab proxy：%v\n", err)
+		os.Exit(1)
+	}
 }
 
 // runWire 解析 ctxpipe 录制文件。
