@@ -22,7 +22,10 @@
 // 分词器按 chat 模板规则计算，不是硬编码的 0。这样录制到的响应里
 // prompt_tokens / completion_tokens 才是可用的精确值。
 //
-// 词表不在依赖里：运行时从 openaipublic 拉取并缓存（见 internal/tokenizer）。
+// 但这只是 **mock 自己的模拟值**，不代表任何真实上游的分词口径——
+// 真实上游的 token 由它自己的 usage 给出，分析侧只如实搬运。
+//
+// 词表编译期内嵌在二进制里（见 internal/tokenizer），不联网、不写缓存。
 package provider
 
 import (

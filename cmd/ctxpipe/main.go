@@ -84,7 +84,9 @@ func main() {
 	}
 
 	// mock 模式：扮演真正的 OpenAI 兼容供应商。
-	// usage 里的 token 用 cl100k_base 真实分词，不是硬编码的 0。
+	// usage 里的 token 用 cl100k_base 真实分词，不是硬编码的 0——
+	// mock 要像真上游一样报数，录出来的 usage 才有对照价值。
+	// 注意：这是 mock 自己的模拟值，不代表任何真实上游的分词口径。
 	if *mock {
 		p.provider = provider.New(provider.Options{
 			ModelID:   *mockModel,

@@ -41,39 +41,37 @@
 |---|---|---|
 | **录制层** | `cmd/ctxpipe` | 本地 HTTP 服务。录下请求体与响应体；**按路径识别协议**（`/v1/messages` → anthropic，`/v1/responses` → responses，`/v1/chat/completions` → openai） |
 | **mock 供应商** | `internal/provider` | OpenAI / Anthropic 兼容的模型服务：`/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/messages`、`/v1/messages/count_tokens`，usage 为真实 token |
-| **分词器** | `internal/tokenizer` | cl100k_base 精确分词。provider 与 wire 共用，保证口径一致 |
+| **分词器** | `internal/tokenizer` | cl100k_base 精确分词。**只服务 mock 供应商**（让它像真上游一样报 usage）；分析侧不用 |
 | **脱敏** | `internal/redact` | 字节级打码密钥字段，不扰动其余字节 |
-| **分析层** | `internal/wire` | 切分请求体 → 成分构成 / 工具定义 / 演进 / 消息明细；读响应 usage → 精确 token |
-| **Web 面板** | `internal/web` | 自包含单文件 HTML，四个标签页 |
+| **分析层** | `internal/wire` | 切分请求体 → **语义分类 + 构成块** / 工具定义 / 演进 / 消息明细；读响应 usage → 上游自记的总量 |
+| **Web 面板** | `internal/web` | 自包含单文件 HTML，四个标签页。组成视图是 **treemap**（squarify 两层嵌套） |
 | **CLI** | `cmd/ctxlab wire` / `web` | 终端渲染 + JSON 输出 + HTML 面板 |
-| **回归** | `scripts/mock-e2e.sh`、`scripts/capability-e2e.sh`、`scripts/protocol-e2e.sh` | 主线：起 mock → 真跑 omp → 断言上下文叠加与 token 精确；能力线：打 mock 供应商断言协议表面 60 项；协议线：录三套协议 → 跑分析器 → 断言每套复算差 0 |
+| **回归** | `scripts/mock-e2e.sh`、`scripts/capability-e2e.sh`、`scripts/protocol-e2e.sh` | 主线：起 mock → 真跑 omp → 断言上下文叠加与分类切分；能力线：打 mock 供应商断言协议表面 60 项；协议线：录三套协议 → 跑分析器 → 断言每套的语义分类正确 |
 
-### 一条不变量
+### 一条已撤销的不变量
 
-**分析器独立复算的 prompt token == mock 供应商上报的 prompt token。**
+**「分析器独立复算的 prompt token == mock 供应商上报的 prompt token」这条不变量已经撤销。**
 
-这条不变量是整个计量体系的地基。它成立，意味着分析器的 chat 模板算法与供应商一致、录制到磁盘的请求体没有被脱敏扰动字节、工具定义的 JSON 字节序在两边保持一致。任何一处退化都会让 diff ≠ 0。
+它是「分析 token 用量」时代的产物：分析器自己分词，再跟上游对账。
+本项目做的是**可视化理解上下文**——构成用字符数表达，token 只用上游自记的总量。
+成分层面不分词，这条不变量没有存在意义，连同复算链路一起删掉了。
 
-守住它需要三件事：
+保留下来的 mock 上游自己的 usage 只是**模拟上游行为**，不是分析器的账。
 
-1. **共享分词器**——provider 与 wire 调用同一个 `internal/tokenizer`
-2. **字节级脱敏**——`internal/redact` 只替换密钥字段的值，键顺序与其余字节原样保留
-3. **原始字节保真**——tools 与 tool_calls 必须用 `json.RawMessage` 传递；经 map 往返会重排键，字节一变分词就变
+### 仍然守着：录制保真
 
-实测每轮差 0：
+录到的必须是宿主真正发出去的字节，不能被脱敏扰动、不能被 map 往返重排键。
 
-```
-#1 7111 ←→ 7111    #4 7255 ←→ 7255
-#2 7159 ←→ 7159    #5 7303 ←→ 7303
-#3 7207 ←→ 7207    #6 7351 ←→ 7351
-```
+守住它需要：
 
-### 不变量的边界：我们发出的 ≠ 上游看到的
+1. **字节级脱敏**——`internal/redact` 只替换密钥字段的值，键顺序与其余字节原样保留
+2. **原始字节保真**——请求体用 `json.RawMessage` 传递；经 map 往返会重排键，
+   字节一变，记录到的就不是宿主真正发的东西了
 
-**不变量的对照组是 mock 供应商。** mock 与分析器共用同一套分词与模板，所以差 0 是必然的；
-它证明的是「我们的复算和我们的分词实现自洽」，不是「和真实上游一致」。
-
-**后者本来就不该成立——各家上游用自己的词表。** 这不是缺陷，是各家的事实。
+**归一入口唯一**这条也还在：多模态解析（`tokenizer.ContentParts`）与
+Responses input 归一（`tokenizer.ResponsesInput`）都放在 tokenizer 里，
+provider 用同一份实现。分析侧不再分词，但 mock 上游算 usage 还要用——
+两边各写一套，mock 报的数就会跟它自己的实现对不上。
 
 我们用的是 OpenAI 官方的 `cl100k_base` 词表——**编译期内嵌在二进制里**
 （`internal/tokenizer/data/cl100k_base.tiktoken`，100256 行，
@@ -93,15 +91,32 @@ sha256 `223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7`）。
 
 | | 含义 | 性质 |
 |---|---|---|
-| **上游自记 `prompt_tokens`** | 上游自己记的总量 | **权威、精确、免费、已在录**——这就是用户要的「是多少 token」 |
-| **成分占比（字符）** | 请求体里各成分的字符数占比 | **精确**，且与上游用什么分词器无关 |
-| **成分 token（文本，cl100k）** | 按 cl100k 逐段分词的各成分 token | 只用于横向比较各成分体量，**不代表模型眼里的真实计数** |
-| **成分 token（图片/音频/文件）** | 各自规则：OpenAI tile（`170×tiles+85`）、音频按字节、文件按类型 | **不是分词**——报告里带 `~` 标记 |
+| **上下文构成（字符）** | 请求体里各语义分类与构成块的字符数 | **精确**，且与上游用什么分词器无关。treemap 的面积就是它 |
+| **上游自记 `prompt_tokens`** | 上游自己记的总量 | **权威、精确、免费、已在录**。上游没报就标「token 未计」 |
+
+**分析侧不算 token。** 成分层面不分词、不估图片/音频/文件的 token。
+token 只有一个数：上游自记的总量。
 
 「字符 × 系数 = token」一律禁止——那是折算，不是计量。
 
-`Component.Exact` **按成分记**：一个估算的音频不该把 `system_prompt` 也标成非精确。
-CLI 与面板都对非精确成分打 `~`，不假装它们是分词结果。
+### 语义分类与构成块
+
+分析层把请求体切成**语义分类**（`internal/wire/category.go`）：
+
+```
+system / tools / user / inject / skill / assistant / tool
+```
+
+分类内部再切**构成块**（`internal/wire/block.go`），按来源合并：
+工具按工具名、技能按技能名、注入按来源名。块带**完整原文**——
+点开看的就是它，这是「可视化理解上下文」与计量的根本差别。
+
+注入与技能靠**内容特征**识别，不看宿主内部状态：
+
+- `<skill_content name="xxx">` → 技能注入
+- `Agent xxx sent a message:` → 注入上下文
+
+这跟 dsh-context 的做法一致——它也是靠内容特征识别注入的。
 
 ### 不维护分词器映射
 
@@ -150,12 +165,12 @@ CLI 与面板都对非精确成分打 `~`，不假装它们是分词结果。
 | 工具调用 | assistant 的 `tool_calls` | `function_call` 项 | assistant 的 `tool_use` 块 |
 | 图片 token | OpenAI tile 规则 | 同左 | Anthropic 28px patch |
 
-**归一入口唯一**：多模态解析（`tokenizer.ContentParts`）与 Responses input 归一（`tokenizer.ResponsesInput`）都放在 `internal/tokenizer`，provider 与 wire 共用同一份实现。两边各写一套，diff 立刻不为 0。
+**归一入口唯一**：多模态解析（`tokenizer.ContentParts`）与 Responses input 归一（`tokenizer.ResponsesInput`）都放在 `internal/tokenizer`，provider 用同一份实现。分析侧不再分词，但 mock 上游算 usage 还要用——两边各写一套，mock 报的数就会跟它自己的实现对不上。
 
 ### 多宿主实测
 
 mock 供应商要能服务真实 agent 宿主。实测六家（omp / pi / codex / dsh / claude / opencode）
-打同一个本地 mock 供应商，全部 200，每轮复算与上游记账差 **0**。
+打同一个本地 mock 供应商，全部 200，且每轮都能正确切分出语义分类与构成块。
 
 真实客户端暴露了两个 mock 侧的过严校验（已修）：
 
@@ -225,19 +240,26 @@ BPE 词表**不在依赖里**：运行时从 openaipublic 拉取，缓存在 `/t
 
 | 视图 | 回答的问题 | 状态 | 载体 |
 |---|---|---|---|
-| **组成** | 这轮上下文里，各部分占多少？ | ✅ 真值 | CLI + 面板「组成」 |
-| **演进** | 上下文水位是怎么长起来的？ | ✅ 真值（字符 + 精确 token） | CLI + 面板「演进」 |
+| **上下文构成** | 这轮上下文实际由哪些内容组成？各占多少？点开看原文 | ✅ 真值 | CLI + 面板「上下文构成」 |
+| **演进时间线** | 上下文是怎么长起来的？哪一轮涨在哪？ | ✅ 真值 | CLI + 面板「演进时间线」 |
 | **消息** | 每条消息是什么、多大？ | ✅ 真值 | 面板「消息」 |
 | **工具** | 实际发出去的工具定义有多大、被调用了多少次？ | ✅ 真值 | 面板「工具」 |
 
 早期路线图里的「事件」（压缩/剪枝过程）与「定位」（分支选择）两个视图**未做**——
 请求体只有结果、没有过程，wire 上原理性看不到。
 
-**消息级明细**：每条消息的角色、类型（文本/推理/工具调用/工具结果）、字符、token、内容预览。这是「点开看每条消息」的基础数据。
+**上下文构成视图是 treemap**（squarify 两层嵌套：分类 → 块），
+不是表格——表格要人逐行读，treemap 一眼看出「工具定义占了一半」。
+每块可点开看**原文**：系统提示词全文、工具 schema、消息正文。
+
+**消息级明细**：每条消息的角色、类型（文本/推理/工具调用/工具结果）、字符数、内容预览。这是「点开看每条消息」的基础数据。
 
 ## 计量口径
 
-**不做折算。**
+**分析侧不做 token 计量。**
+
+上下文构成用**字符数**表达——精确、provider 无关、线格式上直接就有。
+token 只有一个数：上游自记的 `usage.prompt_tokens` / `input_tokens`，直接采信。
 
 - 上游返回 `usage` → token 精确值，直接采信
 - 上游没返回 → 只给字符，明确标「token 未计」
@@ -246,25 +268,27 @@ BPE 词表**不在依赖里**：运行时从 openaipublic 拉取，缓存在 `/t
 
 分析器要能同时读两种响应形态：非流式的 JSON 对象，流式的 SSE 文本（`usage` 在最后一个带 usage 的 data 块里）。**agent 宿主几乎都用 `stream:true`，只认 JSON 会漏掉全部 token。**
 
-### 边界：只报数，不管数
+### 边界：只读，不管数
 
-**本项目只回答「是多少 token」，不管理 token 数量。**
+**本项目研究上下文结构，不管理 token 数量。**
 
 不算预算、不设阈值、不告警、不触发压缩、不算定价、不给优化建议。
 「管理 token 数量」是**宿主**的职责（omp 自己管压缩），我们做不了也不该做——
 我们只是观测台，连宿主内部状态都看不到。
 
 推论：**任何需要「精确到能触发行为」的 token 数字，对我们都是过度设计。**
-总量用上游自记值（权威、免费、已在录），成分用 cl100k 口径比较大小，差值只作记录——
+总量用上游自记值（权威、免费、已在录），构成用字符数表达——
 这条链路已经能回答用户的问题，再往上加精度就是给自己找活干。
 
 ## 能力边界
 
 **能给**：
 
-- 上下文组成（逐成分条目数与字符数）
-- 上下文演进（每轮请求体字符数与增量）
-- **精确 token**（上游返回 `usage` 时——mock 供应商总是返回）
+- **上下文构成**（语义分类 + 构成块，每块带原文）
+- **构成的可视化**（treemap，一眼看出谁占地方）
+- **注入与技能的识别**（靠内容特征，不依赖宿主内部状态）
+- 上下文演进（每轮请求体字符数与增量，逐轮 treemap）
+- **上游自记的 token 总量**（上游返回 `usage` 时——mock 供应商总是返回）
 - 工具定义逐个体积（description / schema）
 - 工具调用与结果分布
 - 多轮叠加的真实形态
@@ -303,20 +327,22 @@ scripts/capability-e2e.sh
 
 60 项断言，覆盖三套 API 的多模态 token、缓存命中与写入、reasoning、tool_choice 四态、并行调用、结构化输出、错误码与状态码、流式事件序列、Anthropic 版本分支、只读预热。
 
-### 协议线：录制 → 分析 → 复算（三套协议）
+### 协议线：录制 → 分析 → 切分（三套协议）
 
 ```bash
 scripts/protocol-e2e.sh
 ```
 
-录下三套协议的请求，跑 `ctxlab wire`，断言**每套协议的复算与上游记账都差 0**，且成分切分按协议生效：
+录下三套协议的请求，跑 `ctxlab wire`，断言**每套协议的语义分类都切得对**，
+且分类大小与块之和一致（treemap 的面积靠它）：
 
 ```
 OK  协议识别: {'openai': 2, 'responses': 1, 'anthropic': 1}
-OK  openai     上游   53  复算   53  差 0
-OK  responses  上游   86  复算   86  差 0
-OK  anthropic  上游   57  复算   57  差 0
-OK  4 次请求，复算与上游记账全部一致
+OK  openai     上游   53 token     205 字符
+OK  responses  上游   86 token     217 字符
+OK  anthropic  上游   57 token     191 字符
+OK  anthropic  分类 ['assistant', 'system', 'tool', 'tools', 'user']  工具 ['bash']
+OK  responses  分类 ['system', 'tool', 'tools', 'user']  工具 ['bash']
 ```
 
 mock 供应商是本地真模型服务——不花钱、不依赖真 provider，可反复跑。
