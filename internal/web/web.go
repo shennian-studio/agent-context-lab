@@ -26,9 +26,26 @@ var tmpl = template.Must(template.New("ctxlab").Funcs(template.FuncMap{
 	},
 }).Parse(templateHTML))
 
+// panelData 是内嵌进面板的数据。
+//
+// 布局放在这里而不是让浏览器算：treemap 的几何性质
+// （块不互相盖住、面积正比于字符数）必须在 Go 侧算完并被测试断言。
+// 浏览器只负责画。
+type panelData struct {
+	*wire.Report
+	// Layouts 与 Requests 一一对应——第 i 个请求的 treemap 布局。
+	Layouts []*Treemap `json:"layouts"`
+}
+
 // Render 生成自包含的 HTML 面板。
 func Render(rep *wire.Report) ([]byte, error) {
-	data, err := json.Marshal(rep)
+	layouts := make([]*Treemap, len(rep.Requests))
+	for i, r := range rep.Requests {
+		layouts[i] = BuildTreemap(r.Categories)
+	}
+	payload := panelData{Report: rep, Layouts: layouts}
+
+	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal report: %w", err)
 	}

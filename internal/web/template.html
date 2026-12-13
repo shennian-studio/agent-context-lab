@@ -181,134 +181,43 @@ const CAT_LABEL = {
   inject: '注入上下文', skill: '技能注入', assistant: '助手回复', tool: '工具调用',
 };
 
-// ── squarify treemap 布局（Bruls/Huizing/van Wijk）────────────────
-// 两层：先给分类布局，再在分类矩形内给块布局。
-const GAP = 2, FRAME = 1, PAD = 2, HEAD = 16;
-
-function squarify(items, box) {
-  const sized = items.filter(it => it.size > 0).sort((a, b) => b.size - a.size);
-  let total = 0;
-  for (const it of sized) total += it.size;
-  if (total <= 0 || box.w <= 0 || box.h <= 0) return [];
-  const scale = box.w * box.h / total;
-  const entries = sized.map(it => ({ it, a: it.size * scale }));
-  const out = [];
-  let rem = { ...box };
-  let row = [];
-
-  const worst = (areas, side) => {
-    let sum = 0;
-    for (const a of areas) sum += a;
-    const thick = sum / side;
-    let bad = 0;
-    for (const a of areas) {
-      const len = a / thick;
-      const ratio = len > thick ? len / thick : thick / len;
-      if (ratio > bad) bad = ratio;
-    }
-    return bad;
-  };
-
-  const flush = () => {
-    let sum = 0;
-    for (const r of row) sum += r.a;
-    if (rem.w >= rem.h) {
-      const thick = sum / rem.h;
-      let y = rem.y;
-      for (const r of row) {
-        const len = r.a / thick;
-        out.push({ item: r.it, rect: { x: rem.x, y, w: thick, h: len } });
-        y += len;
-      }
-      rem = { x: rem.x + thick, y: rem.y, w: rem.w - thick, h: rem.h };
-    } else {
-      const thick = sum / rem.w;
-      let x = rem.x;
-      for (const r of row) {
-        const len = r.a / thick;
-        out.push({ item: r.it, rect: { x, y: rem.y, w: len, h: thick } });
-        x += len;
-      }
-      rem = { x: rem.x, y: rem.y + thick, w: rem.w, h: rem.h - thick };
-    }
-    row = [];
-  };
-
-  for (const entry of entries) {
-    if (row.length > 0) {
-      const side = Math.min(rem.w, rem.h);
-      const without = worst(row.map(r => r.a), side);
-      if (worst([...row.map(r => r.a), entry.a], side) > without) flush();
-    }
-    row.push(entry);
-  }
-  flush();
-  return out;
-}
-
-function layoutTree(cats, w, h) {
-  const out = [];
-  for (const lc of squarify(cats, { x: 0, y: 0, w, h })) {
-    const rw = lc.rect.w - GAP, rh = lc.rect.h - GAP;
-    if (rw < 6 || rh < 6) continue;
-    const showHead = rw >= 56 && rh >= 40;
-    const headH = showHead ? HEAD : 0;
-    const iw = rw - 2 * FRAME - 2 * PAD, ih = rh - 2 * FRAME - headH - 2 * PAD;
-    const blocks = [];
-    if (iw >= 6 && ih >= 6) {
-      for (const lb of squarify(lc.item.blocks, { x: 0, y: 0, w: iw, h: ih })) {
-        const bw = lb.rect.w - GAP, bh = lb.rect.h - GAP;
-        if (bw < 6 || bh < 6) continue;
-        blocks.push({
-          b: lb.item,
-          x: PAD + lb.rect.x, y: headH + PAD + lb.rect.y, w: bw, h: bh,
-          px: lc.rect.x + GAP / 2 + FRAME + PAD + lb.rect.x,
-          py: lc.rect.y + GAP / 2 + FRAME + headH + PAD + lb.rect.y,
-        });
-      }
-    }
-    out.push({ c: lc.item, x: lc.rect.x + GAP / 2, y: lc.rect.y + GAP / 2, w: rw, h: rh, showHead, blocks });
-  }
-  return out;
-}
-
 // ── treemap 渲染（可复用）──────────────────────────────────────
 // treemapHTML 生成某个请求的 treemap SVG + 图例。
 //
 // 组成视图和演进视图共用它——演进视图要看「那一轮的构成」，
 // 用的就是同一个渲染。
-function treemapHTML(req, idPrefix) {
-  const cats = (req.categories || []).filter(c => (c.blocks || []).length > 0);
-  if (cats.length === 0) {
+//
+// 布局是 Go 侧算好的（REPORT.layouts）：浏览器只画，不算几何。
+// 这样「块有没有互相盖住」「面积是不是正比于字符数」能被 Go 测试断言。
+function treemapHTML(req, layout, cats, idPrefix) {
+  if (!layout || !layout.categories || layout.categories.length === 0) {
     return '<div class="muted">这一轮没有可展示的构成。</div>';
   }
-  const total = cats.reduce((a, c) => a + c.size, 0);
-
-  const W = 1180, H = 380;
-  const tree = layoutTree(cats, W, H);
+  const total = layout.total || 0;
+  const W = layout.w, H = layout.h;
 
   let rects = '';
-  for (const lc of tree) {
-    const col = CAT_COLOR[lc.c.category] || 'var(--muted)';
-    const pctv = total > 0 ? (lc.c.size / total * 100) : 0;
+  for (const lc of layout.categories) {
+    const col = CAT_COLOR[lc.category] || 'var(--muted)';
+    const pctv = total > 0 ? (lc.size / total * 100) : 0;
     rects += `<rect class="maprect" x="${lc.x}" y="${lc.y}" width="${lc.w}" height="${lc.h}"
       fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="1"
-      data-tip="${esc(lc.c.label)}|${num(lc.c.size)} 字符 · ${pctv.toFixed(1)}% · ${lc.c.count} 条"
-      data-cat="${esc(lc.c.category)}"></rect>`;
+      data-tip="${esc(lc.label)}|${num(lc.size)} 字符 · ${pctv.toFixed(1)}% · ${lc.count} 条"
+      data-cat="${esc(lc.category)}"></rect>`;
     if (lc.showHead) {
-      rects += `<text class="maplabel" x="${lc.x + 6}" y="${lc.y + 12}">${esc(lc.c.label)}</text>`;
-      rects += `<text class="maplabel sub" x="${lc.x + 6}" y="${lc.y + 25}">${pctv.toFixed(1)}% · ${num(lc.c.size)} 字符</text>`;
+      rects += `<text class="maplabel" x="${lc.x + 6}" y="${lc.y + 12}">${esc(lc.label)}</text>`;
+      rects += `<text class="maplabel sub" x="${lc.x + 6}" y="${lc.y + 25}">${pctv.toFixed(1)}% · ${num(lc.size)} 字符</text>`;
     }
     for (const lb of lc.blocks) {
-      const bp = total > 0 ? (lb.b.size / total * 100) : 0;
-      const tip = lb.b.count > 1
-        ? `${esc(lb.b.label)} ×${lb.b.count}|${num(lb.b.size)} 字符 · ${bp.toFixed(1)}%`
-        : `${esc(lb.b.label)}|${num(lb.b.size)} 字符 · ${bp.toFixed(1)}%`;
+      const bp = total > 0 ? (lb.size / total * 100) : 0;
+      const tip = lb.count > 1
+        ? `${esc(lb.label)} ×${lb.count}|${num(lb.size)} 字符 · ${bp.toFixed(1)}%`
+        : `${esc(lb.label)}|${num(lb.size)} 字符 · ${bp.toFixed(1)}%`;
       rects += `<rect class="maprect" x="${lb.x}" y="${lb.y}" width="${lb.w}" height="${lb.h}"
         fill="${col}" fill-opacity="0.55" stroke="${col}" stroke-width="0.5"
-        data-tip="${tip}" data-key="${esc(lb.b.key)}"></rect>`;
+        data-tip="${tip}" data-key="${esc(lb.key)}"></rect>`;
       if (lb.w >= 60 && lb.h >= 16) {
-        rects += `<text class="maplabel sub" x="${lb.x + 5}" y="${lb.y + 12}">${esc(lb.b.label.slice(0, 14))}</text>`;
+        rects += `<text class="maplabel sub" x="${lb.x + 5}" y="${lb.y + 12}">${esc(lb.label.slice(0, 14))}</text>`;
       }
     }
   }
@@ -324,7 +233,6 @@ function treemapHTML(req, idPrefix) {
     const rate = (req.cachedTokens / req.totalInputTokens * 100).toFixed(1);
     cacheNote = ` · 缓存命中 ${num(req.cachedTokens)} token（${rate}%）——命中部分仍然被携带`;
   }
-
   return `
     <div class="mapwrap" data-mapwrap="${esc(idPrefix)}">
       <svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${rects}</svg>
@@ -389,9 +297,10 @@ function blocksHTML(cats, idPrefix) {
 // ── 组成视图：treemap + 可下钻的块列表 ──────────────────────────
 function renderComposition() {
   const cats = (lastReq.categories || []).filter(c => (c.blocks || []).length > 0);
+  const layout = REPORT.layouts[REPORT.layouts.length - 1];
 
   document.getElementById('panel-composition').innerHTML =
-    treemapHTML(lastReq, 'main') +
+    treemapHTML(lastReq, layout, cats, 'main') +
     `<div class="blocks">${blocksHTML(cats, 'main')}</div>`;
 
   bindMap('main');
@@ -435,7 +344,7 @@ function renderEvolution() {
     <div class="turns">${turns}</div>
     <h2>第 #${r.seq} 轮的构成</h2>
     <div class="note">${num(total)} 字符${r.tokensExact ? ' · 上游自记 ' + num(r.promptTokens) + ' token' : ''}</div>
-    ${treemapHTML(r, 'evo')}
+    ${treemapHTML(r, REPORT.layouts[curTurn], cats, 'evo')}
     <div class="blocks">${blocksHTML(cats, 'evo')}</div>
     <h2>逐轮演进</h2>
     <table>

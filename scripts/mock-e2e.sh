@@ -250,7 +250,9 @@ import sys, re
 html = open(sys.argv[1]).read()
 checks = [
     ("DOCTYPE", "<!DOCTYPE html>" in html),
-    ("treemap 布局", "function squarify" in html and "function layoutTree" in html),
+    # 布局在 Go 侧算好并内嵌——面板只画，不算几何。
+    ("treemap 布局数据", '"layouts"' in html),
+    ("treemap 渲染", "function treemapHTML" in html),
     ("分类配色", "CAT_COLOR" in html),
     ("组成视图", 'id="panel-composition"' in html),
     ("演进视图", 'id="panel-evolution"' in html),

@@ -43,8 +43,8 @@ func TestRenderProducesCompletePanel(t *testing.T) {
 		`id="panel-messages"`,
 		`id="panel-tools"`,
 		"const REPORT =",
-		"squarify",
-		"layoutTree",
+		// 布局在 Go 侧算好，面板只画——所以内嵌数据里必须有布局。
+		`"layouts"`,
 		"renderComposition",
 		"renderEvolution",
 		"renderMessages",
@@ -52,6 +52,13 @@ func TestRenderProducesCompletePanel(t *testing.T) {
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("panel missing %q", want)
+		}
+	}
+
+	// 浏览器侧不该再有布局算法——两份实现迟早会走偏。
+	for _, gone := range []string{"function squarify", "function layoutTree"} {
+		if strings.Contains(s, gone) {
+			t.Errorf("panel 里不该再有 %q——布局已经挪到 Go 侧", gone)
 		}
 	}
 }
