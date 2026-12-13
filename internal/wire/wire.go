@@ -68,13 +68,12 @@ type Request struct {
 	// TokensExact 表示上游有没有报 usage。
 	TokensExact bool `json:"tokensExact"`
 
-	// 上游 usage 里的分项计量。
-	// 这些是供应商自己记的账——分析器不推算，只如实搬运。
-	CachedTokens     int `json:"cachedTokens"`
-	CacheWriteTokens int `json:"cacheWriteTokens"`
-	ImageTokens      int `json:"imageTokens"`
-	AudioTokens      int `json:"audioTokens"`
-	ReasoningTokens  int `json:"reasoningTokens"`
+	// CachedTokens 是上游报��的缓存命中量。
+	//
+	// 这是上游自己记的账——分析器不推算，只如实搬运。
+	// 它有意义：缓存命中的部分仍然**被携带**（模型照样看得到），
+	// 只是上游没为它重新计费。所以「带了多少」与「付了多少」是两件事。
+	CachedTokens int `json:"cachedTokens"`
 
 	// TotalInputTokens 是这次调用的总输入量，按协议口径统一。
 	// OpenAI 的 prompt_tokens 已含缓存；Anthropic 的 input_tokens 不含，
@@ -193,10 +192,6 @@ func BuildReport(captures []Capture, source string) *Report {
 		// 如实搬运上游记的账，分析器不推算。
 		ub := usageDetails(c.Response, c.Protocol)
 		req.CachedTokens = ub.CachedTokens
-		req.CacheWriteTokens = ub.CacheWriteTokens
-		req.ImageTokens = ub.ImageTokens
-		req.AudioTokens = ub.AudioTokens
-		req.ReasoningTokens = ub.ReasoningTokens
 		req.TotalInputTokens = ub.TotalInputTokens
 
 		allEvents = append(allEvents, events...)
@@ -466,11 +461,7 @@ func usagePromptTokens(u any) (int, bool) {
 
 // usageBreakdown 是从上游响应里读到的分项计量。
 type usageBreakdown struct {
-	CachedTokens     int
-	CacheWriteTokens int
-	ImageTokens      int
-	AudioTokens      int
-	ReasoningTokens  int
+	CachedTokens int
 
 	// TotalInputTokens 是「这次调用的总输入量」，按协议口径算。
 	//
@@ -526,32 +517,24 @@ func usageDetails(resp json.RawMessage, protocol string) usageBreakdown {
 		return out
 	}
 
-	// OpenAI Chat Completions
+	// 缓存命中：OpenAI 放在 details 里，Anthropic 放在顶层。
+	cacheWrite := 0
 	if d, ok := m["prompt_tokens_details"].(map[string]any); ok {
 		out.CachedTokens = intOf(d["cached_tokens"])
-		out.CacheWriteTokens = intOf(d["cache_write_tokens"])
-		out.ImageTokens = intOf(d["image_tokens"])
-		out.AudioTokens = intOf(d["audio_tokens"])
+		cacheWrite = intOf(d["cache_write_tokens"])
 	}
-	if d, ok := m["completion_tokens_details"].(map[string]any); ok {
-		out.ReasoningTokens = intOf(d["reasoning_tokens"])
-	}
-
-	// OpenAI Responses
 	if d, ok := m["input_tokens_details"].(map[string]any); ok {
 		out.CachedTokens = intOf(d["cached_tokens"])
-		out.CacheWriteTokens = intOf(d["cache_write_tokens"])
+		cacheWrite = intOf(d["cache_write_tokens"])
 	}
-
-	// Anthropic
 	out.CachedTokens = maxInt(out.CachedTokens, intOf(m["cache_read_input_tokens"]))
-	out.CacheWriteTokens = maxInt(out.CacheWriteTokens, intOf(m["cache_creation_input_tokens"]))
+	cacheWrite = maxInt(cacheWrite, intOf(m["cache_creation_input_tokens"]))
 
 	// 总输入量按协议口径算——两套协议对 input_tokens 的定义不同。
 	it, _ := usagePromptTokens(m)
 	if protocol == "anthropic" {
 		// Anthropic 的 input_tokens 不含缓存部分，要自己加回去。
-		out.TotalInputTokens = it + out.CachedTokens + out.CacheWriteTokens
+		out.TotalInputTokens = it + out.CachedTokens + cacheWrite
 	} else {
 		out.TotalInputTokens = it
 	}

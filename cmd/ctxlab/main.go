@@ -238,7 +238,11 @@ func renderWire(rep *wire.Report) {
 		}
 	}
 
-	fmt.Printf("\n  占比按字符算——与上游用什么分词器无关。\n")
+	fmt.Printf("  占比按字符算——与上游用什么分词器无关。\n")
+	if last.CachedTokens > 0 && last.TotalInputTokens > 0 {
+		fmt.Printf("  缓存命中 %d token（%.1f%%）——命中部分仍然被携带，只是不再重新计费。\n",
+			last.CachedTokens, float64(last.CachedTokens)/float64(last.TotalInputTokens)*100)
+	}
 
 	if len(last.Tools) > 0 {
 		fmt.Printf("\n【实际发出去的工具定义】\n")

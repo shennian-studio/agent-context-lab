@@ -317,13 +317,21 @@ function treemapHTML(req, idPrefix) {
     `<span><span class="swatch" style="background:${CAT_COLOR[c.category] || 'var(--muted)'}"></span>${esc(c.label)} <span class="k">${num(c.size)} 字符</span></span>`
   ).join('');
 
+  // 缓存命中：命中部分仍然被携带，只是上游没为它重新计费。
+  // 「带了多少」与「付了多少」是两件事——这里说前者。
+  let cacheNote = '';
+  if (req.cachedTokens > 0 && req.totalInputTokens > 0) {
+    const rate = (req.cachedTokens / req.totalInputTokens * 100).toFixed(1);
+    cacheNote = ` · 缓存命中 ${num(req.cachedTokens)} token（${rate}%）——命中部分仍然被携带`;
+  }
+
   return `
     <div class="mapwrap" data-mapwrap="${esc(idPrefix)}">
       <svg class="map" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">${rects}</svg>
       <div class="maptip"></div>
     </div>
     <div class="legend">${legend}</div>
-    <div class="note">方块面积 = 字符数。点方块看内容，展开下面任意条目看原文。</div>
+    <div class="note">方块面积 = 字符数。点方块看内容，展开下面任意条目看原文。${cacheNote}</div>
   `;
 }
 
