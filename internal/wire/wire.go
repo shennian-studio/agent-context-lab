@@ -11,8 +11,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/chentianxiong123/agent-context-lab/internal/tokenizer"
 )
 
 // Capture 是 ctxpipe 落盘的一条录制记录。
@@ -88,7 +86,6 @@ type Request struct {
 type Report struct {
 	Source      string    `json:"source"`
 	GeneratedAt string    `json:"generatedAt"`
-	Tokenizer   string    `json:"tokenizer"`
 	Requests    []Request `json:"requests"`
 	Summary     Summary   `json:"summary"`
 }
@@ -151,7 +148,6 @@ func BuildReport(captures []Capture, source string) *Report {
 	r := &Report{
 		Source:      source,
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
-		Tokenizer:   tokenizer.Name,
 	}
 	models := map[string]bool{}
 	protocols := map[string]bool{}
@@ -363,12 +359,32 @@ func contentText(v any) int {
 	}
 }
 
-// contentString 取消息内容文本，供分词与预览使用。
+// contentString 取消息内容文本。
 //
-// 口径与 mock 供应商共用 tokenizer.ContentText —— 两边算法必须一致，
-// 否则「上游记账 == 分析器复算」这条不变量就断了。
+// 数组形态按 "\n" 连接各文本块——与 OpenAI 的多模态 content 语义一致。
+// 多模态块本身不进文本：图片/音频/文件不是「字符」。
+//
+// 分析侧只看字符，不分词，所以这个函数只处理文本抽取，
+// 不依赖 tokenizer 包。
 func contentString(v any) string {
-	return tokenizer.ContentText(v)
+	switch t := v.(type) {
+	case string:
+		return t
+	case []any:
+		var sb strings.Builder
+		for _, item := range t {
+			im, _ := item.(map[string]any)
+			switch im["type"] {
+			case "text", "input_text", "output_text":
+				sb.WriteString(str(im["text"]))
+			case "thinking", "reasoning":
+				sb.WriteString(str(im["thinking"]))
+			}
+		}
+		return sb.String()
+	default:
+		return ""
+	}
 }
 
 func textOf(v any) string {

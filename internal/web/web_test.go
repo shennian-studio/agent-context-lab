@@ -65,7 +65,7 @@ func TestRenderEmbedsData(t *testing.T) {
 	}
 	s := string(html)
 
-	if !strings.Contains(s, `"tokenizer":"cl100k_base"`) {
+	if !strings.Contains(s, `"categories"`) {
 		t.Error("report data not embedded")
 	}
 	if !strings.Contains(s, `"promptTokens":123`) {

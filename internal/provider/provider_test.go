@@ -92,23 +92,44 @@ func TestChatCompletionUsageIsReal(t *testing.T) {
 	}
 }
 
-// TestPromptTokensGrowsWithContent 验证 prompt token 随内容增长——
+// TestPromptTokensGrowsWithContent 验证 mock 上游报的 prompt token
+// 随内容增长——
 // 这是「真分词」与「硬编码 0」最直接的区别。
+//
+// mock 上游必须像真上游一样报 usage：分析侧会把它当作唯一的
+// token 权威来源，自己不复算。
 func TestPromptTokensGrowsWithContent(t *testing.T) {
-	short := `{"model":"probe","messages":[{"role":"user","content":"hi"}]}`
-	long := `{"model":"probe","messages":[{"role":"user","content":"` + strings.Repeat("上下文分析 ", 200) + `"}]}`
+	shortTokens := usageOf(t, `{"model":"probe","messages":[{"role":"user","content":"hi"}]}`)
+	longTokens := usageOf(t, `{"model":"probe","messages":[{"role":"user","content":"`+strings.Repeat("上下文分析 ", 200)+`"}]}`)
 
-	shortTokens, ok := PromptTokens([]byte(short))
-	if !ok {
-		t.Fatal("tokenizer unavailable")
-	}
-	longTokens, ok := PromptTokens([]byte(long))
-	if !ok {
-		t.Fatal("tokenizer unavailable")
-	}
 	if longTokens <= shortTokens {
 		t.Errorf("long prompt (%d tokens) must exceed short (%d tokens)", longTokens, shortTokens)
 	}
+}
+
+// usageOf 跑一次 mock 上游，取它报的 prompt token。
+func usageOf(t *testing.T, body string) int {
+	t.Helper()
+	srv := newTestServer(t, Options{ModelID: "probe", Text: "ok"})
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/v1/chat/completions", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Usage struct {
+			PromptTokens int `json:"prompt_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Usage.PromptTokens <= 0 {
+		t.Fatalf("prompt_tokens = %d, want > 0", out.Usage.PromptTokens)
+	}
+	return out.Usage.PromptTokens
 }
 
 // TestStreamingToolCallFormat 锁定流式 tool_call 的 SSE 帧格式。

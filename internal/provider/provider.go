@@ -98,63 +98,6 @@ func countTokens(s string) (int, bool) {
 	return tokenizer.Count(s)
 }
 
-// PromptTokens 按 OpenAI 的 chat 模板规则计算请求的 prompt token 数。
-//
-// 委托 internal/tokenizer —— 与分析器 wire 同一套口径，因此
-// 「成分 token 之和 == 上游报的 prompt_tokens」是可验证的不变量。
-func PromptTokens(body []byte) (int, bool) {
-	var req chatRequest
-	if json.Unmarshal(body, &req) != nil {
-		return 0, false
-	}
-	msgs := messagesForTokenizer(req.Messages)
-	return tokenizer.PromptTokens(msgs, toolsJSONOf(req))
-}
-
-// Breakdown 是请求的 prompt token 分项。
-func Breakdown(body []byte) (tokenizer.Breakdown, bool) {
-	var req chatRequest
-	if json.Unmarshal(body, &req) != nil {
-		return tokenizer.Breakdown{}, false
-	}
-	msgs := messagesForTokenizer(req.Messages)
-	return tokenizer.BreakdownOf(msgs, toolsJSONOf(req)), true
-}
-
-// AnthropicPromptTokens 按 Anthropic Messages API 的口径计算 prompt token。
-//
-// 与 Chat Completions 的差别：
-//   - system 是独立的顶层字段，算一条消息
-//   - 工具用 input_schema，不是 function.parameters
-//   - 图片按 Anthropic 的公式（28px patch：ceil(w/28)×ceil(h/28)）
-//     而不是 OpenAI 的 tile 规则
-func AnthropicPromptTokens(body []byte) (int, bool) {
-	var req anthropicRequest
-	if json.Unmarshal(body, &req) != nil {
-		return 0, false
-	}
-	msgs := anthropicMessagesForTokenizer(req)
-	toolsJSON := anthropicToolsJSON(req.Tools)
-	b := tokenizer.BreakdownOf(msgs, toolsJSON)
-	return b.Total, b.Exact
-}
-
-// ResponsesPromptTokens 按 Responses API 的口径计算 prompt token。
-//
-// 与 Chat Completions 的差别：
-//   - 输入是 input 项数组（message / function_call / function_call_output / reasoning）
-//   - instructions 是独立的顶层字段，算一条 system 消息
-//   - 工具是扁平结构（name / parameters），不是嵌套的 function
-func ResponsesPromptTokens(body []byte) (int, bool) {
-	var req responsesRequest
-	if json.Unmarshal(body, &req) != nil {
-		return 0, false
-	}
-	msgs := responsesMessages(req)
-	b := tokenizer.BreakdownOf(msgs, responsesToolsJSON(req.Tools))
-	return b.Total, b.Exact
-}
-
 // messagesForTokenizer 把请求消息转成 tokenizer 的输入形态。
 //
 // 多模态块必须一并带过去——图片/音频/文件有各自的 token 规则。

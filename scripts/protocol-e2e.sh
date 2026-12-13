@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# protocol-e2e.sh —— 三套协议的「录制 → 分析 → 复算」端到端验证。
+# protocol-e2e.sh —— 三套协议的「录制 → 分析 → 切分」端到端验证。
 #
 # 与其它两个脚本的分工：
 #   mock-e2e.sh      真跑 agent 宿主，验证「上下文管线」这一条主线
 #   capability-e2e.sh 直接打 mock 供应商，验证「协议表面」覆盖度
 #   protocol-e2e.sh  录下三套协议的请求，跑 ctxlab wire，验证：
-#                    分析器复算的 prompt token == mock 上报值，每轮差 0
+#                    三套协议都能正确切分出语义分类与构成块
 #
 # 用法:
 #   scripts/protocol-e2e.sh
@@ -110,63 +110,60 @@ PY
 rc=$?
 [ $rc -eq 0 ] || exit $rc
 
-# ── 断言 2：分析器复算 == 上游自记（每轮差 0） ──────────────────────
+# ── 断言 2：上游 usage 被如实搬运 ──────────────────────────────────
 ./ctxlab wire "$CAPTURE" --json "$CAPTURE_DIR/report.json" >/dev/null || fail "ctxlab wire failed"
-python3 - "$CAPTURE_DIR/report.json" <<'PY'
+python3 - "$CAPTURE_DIR/report.json" <<'PYEOF'
 import json, sys
 rep = json.load(open(sys.argv[1]))
 if not rep["requests"]:
     sys.exit("FAIL: 报告里没有请求")
 bad = []
 for r in rep["requests"]:
-    diff = r["promptTokens"] - r["layoutTokens"]
-    if diff != 0:
-        bad.append(f"{r['protocol']}#{r['seq']} diff={diff}")
     if not r["tokensExact"]:
-        bad.append(f"{r['protocol']}#{r['seq']} token 非精确值")
+        bad.append(f"{r['protocol']}#{r['seq']} token 非上游自记值")
     if r["promptTokens"] <= 0:
         bad.append(f"{r['protocol']}#{r['seq']} promptTokens=0")
+    if r["totalChars"] <= 0:
+        bad.append(f"{r['protocol']}#{r['seq']} totalChars=0")
 if bad:
-    sys.exit("FAIL: 复算与上游记账不一致: " + "; ".join(bad))
+    sys.exit("FAIL: 上游 usage 搬运异常: " + "; ".join(bad))
 for r in rep["requests"]:
-    print(f"OK  {r['protocol']:<10} 上游 {r['promptTokens']:>4}  复算 {r['layoutTokens']:>4}  差 0")
-print(f"OK  {len(rep['requests'])} 次请求，复算与上游记账全部一致")
-PY
+    print(f"OK  {r['protocol']:<10} 上游 {r['promptTokens']:>4} token  {r['totalChars']:>6} 字符")
+print(f"OK  {len(rep['requests'])} 次请求，上游 usage 全部搬运到位")
+PYEOF
 rc=$?
 [ $rc -eq 0 ] || exit $rc
 
-# ── 断言 3：成分切分按协议生效 ──────────────────────────────────────
-python3 - "$CAPTURE_DIR/report.json" <<'PY'
+# ── 断言 3：语义分类切分按协议生效 ──────────────────────────────────
+python3 - "$CAPTURE_DIR/report.json" <<'PYEOF'
 import json, sys
 rep = json.load(open(sys.argv[1]))
 by_prot = {}
 for r in rep["requests"]:
     by_prot.setdefault(r["protocol"], []).append(r)
 
-def kinds(r):
-    return {c["kind"] for c in r["components"]}
+def cats(r):
+    return {c["category"] for c in r["categories"]}
 
-# Responses：instructions → system_prompt，input 项 → user/tool_call/tool_result
+# Responses：instructions → system，input 项 → user / tool
 for r in by_prot.get("responses", []):
-    k = kinds(r)
-    if "system_prompt" not in k:
-        sys.exit(f"FAIL: responses 的 instructions 未计入 system_prompt：{k}")
+    k = cats(r)
+    if "system" not in k:
+        sys.exit(f"FAIL: responses 的 instructions 未归入 system：{k}")
     if "user" not in k:
-        sys.exit(f"FAIL: responses 的 input message 未计入 user：{k}")
-    if "tool_call" not in k:
-        sys.exit(f"FAIL: responses 的 function_call 未计入 tool_call：{k}")
-    if "tool_result" not in k:
-        sys.exit(f"FAIL: responses 的 function_call_output 未计入 tool_result：{k}")
+        sys.exit(f"FAIL: responses 的 input message 未归入 user：{k}")
+    if "tool" not in k:
+        sys.exit(f"FAIL: responses 的 function_call/output 未归入 tool：{k}")
 
-# Anthropic：顶层 system → system_prompt，tool_result 块 → tool_result
+# Anthropic：顶层 system → system，tool_result 块 → tool
 for r in by_prot.get("anthropic", []):
-    k = kinds(r)
-    if "system_prompt" not in k:
-        sys.exit(f"FAIL: anthropic 的顶层 system 未计入 system_prompt：{k}")
-    if "tool_result" not in k:
-        sys.exit(f"FAIL: anthropic 的 tool_result 块未计入 tool_result：{k}")
-    if "tool_def" not in k:
-        sys.exit(f"FAIL: anthropic 的工具定义未计入 tool_def：{k}")
+    k = cats(r)
+    if "system" not in k:
+        sys.exit(f"FAIL: anthropic 的顶层 system 未归入 system：{k}")
+    if "tool" not in k:
+        sys.exit(f"FAIL: anthropic 的 tool_result 块未归入 tool：{k}")
+    if "tools" not in k:
+        sys.exit(f"FAIL: anthropic 的工具定义未归入 tools：{k}")
 
 # 三套协议都要认得出工具定义（扁平 / 嵌套两种形态）
 for prot, reqs in by_prot.items():
@@ -174,12 +171,20 @@ for prot, reqs in by_prot.items():
         if r["toolCount"] > 0 and not any(t["name"] for t in r["tools"]):
             sys.exit(f"FAIL: {prot} 的工具名没解析出来：{r['tools']}")
 
+# 分类的大小必须与块之和一致——treemap 的面积靠它
+for prot, reqs in by_prot.items():
+    for r in reqs:
+        for g in r["categories"]:
+            s = sum(b["size"] for b in g["blocks"])
+            if s != g["size"]:
+                sys.exit(f"FAIL: {prot} 的 {g['category']} 分类大小 {g['size']} != 块之和 {s}")
+
 for prot, reqs in sorted(by_prot.items()):
     r = reqs[-1]
-    print(f"OK  {prot:<10} 成分 {sorted(kinds(r))}  工具 {[t['name'] for t in r['tools']]}")
-PY
+    print(f"OK  {prot:<10} 分类 {sorted(cats(r))}  工具 {[t['name'] for t in r['tools']]}")
+PYEOF
 rc=$?
 [ $rc -eq 0 ] || exit $rc
 
 echo ""
-echo "──────── 三套协议的录制与复算全部通过 ────────"
+echo "──────── 三套协议的录制与切分全部通过 ────────"

@@ -1,8 +1,9 @@
-// Package tokenizer 提供上下文计量用的分词器。
+// Package tokenizer 给 **mock 上游**提供分词能力。
 //
-// 抽成独立包是为了让**分析器与 mock 供应商用同一套口径**：
-// wire 算出来的成分 token 之和，应当等于 provider 报出的 prompt_tokens。
-// 这是一条可验证的不变量——两边算法一致，差额只能是分词边界或模板细节。
+// 角色变了：分析侧（internal/wire）已经不做 token 计量——
+// 上下文构成用字符数表达，token 只用上游自记的 usage。
+// 这个包现在只服务于 mock 供应商：它得像真上游一样报 usage，
+// 否则录制里没有可对照的 token 数。
 //
 // 用的是 OpenAI 官方的 cl100k_base BPE。
 //
@@ -13,6 +14,9 @@
 // 因此 Count **没有降级路径**：词表是编译期常量，拿不到就是二进制损坏
 // （构建问题，不是运行时状态），此时直接 panic。
 // 绝不退化成「字符 ÷ 4」的估算——折算不是计量，见 AGENTS.md。
+//
+// 注意：这不代表本项目对真实上游的分词口径感兴趣。
+// 真实上游的 token 由它自己的 usage 给出，我们只如实搬运。
 package tokenizer
 
 import (
@@ -140,20 +144,6 @@ type Message = contentMessage
 func PromptTokens(messages []Message, toolsJSON string) (int, bool) {
 	b := BreakdownOf(messages, toolsJSON)
 	return b.Total, b.Exact
-}
-
-// ContentText 提取消息里可分词的文本。
-//
-// 统一口径的关键：provider（算上游 usage）与 wire（算成分 token）必须用
-// 同一个函数，否则两边算出的 token 对不上，就没法互相校验。
-//
-// 数组形态按 "\n" 连接各文本块——与 OpenAI 的多模态 content 语义一致。
-//
-// 多模态块本身不进文本（图片/音频/文件有各自的 token 规则），
-// 但它们的解析入口与 ContentParts 共用，见 ContentParts。
-func ContentText(v any) string {
-	text, _ := ContentParts(v)
-	return text
 }
 
 func toString(v any) string {

@@ -44,15 +44,6 @@ type Breakdown struct {
 	Exact bool
 }
 
-// MediaPartsOf 只取出 content 里的多模态块（丢弃文本）。
-//
-// 分析器用它把图片/音频/文件单独列成成分项——
-// 它们各有自己的 token 规则，混进文本会让「按成分归因」失真。
-func MediaPartsOf(v any) []MediaPart {
-	_, media := ContentParts(v)
-	return media
-}
-
 // contentMessage 是参与 prompt token 计算的一条消息。
 //
 // Media 承载多模态块：文本进 Content，图片/音频/文件单独计量。

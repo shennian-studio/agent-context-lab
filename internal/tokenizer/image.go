@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
-	"fmt"
 	"net/url"
 	"strings"
 )
@@ -283,12 +282,4 @@ func isTextFile(filename string, data []byte) bool {
 		return printable*10 >= len(data)*9
 	}
 	return false
-}
-
-// DescribeImageTokens 说明图片 token 的构成，便于报告里展示。
-func DescribeImageTokens(info ImageInfo, detail ImageDetail) string {
-	if info.Width > 0 {
-		return fmt.Sprintf("%s %dx%d detail=%s", info.Format, info.Width, info.Height, detail)
-	}
-	return fmt.Sprintf("%s 尺寸未知 detail=%s", info.Format, detail)
 }
